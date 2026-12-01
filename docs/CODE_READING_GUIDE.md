@@ -21,6 +21,7 @@
 | 模組 | 責任 | 閱讀入口 |
 |---|---|---|
 | `entrypoint.py` | 公開命令路由、私有設定及既有協調流程的入口 | `main` |
+| `raw_intake.py` | 選用原始來源準備、問卷 schema／紙本輪次檢查及受限歷史相容性；不作正式身份接納或發布 | `prepare`，由 `prepare-raw-intake` 進入；見 [操作指南](STAGES.md#選用原始資料準備) |
 | `runner.py` | 串起 pipeline，驗證及發布版本 | `run`、`publish_release` |
 | `merged.py`、`adapters.py` | 來源登記、標準化及匯入 | 由 `runner.run` 的呼叫追入 |
 | `matching.py` | 孩子身份、人工限制、學生輪次及重填 | `link_records`、`select_waves` |

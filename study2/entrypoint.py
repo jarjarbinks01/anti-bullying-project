@@ -176,12 +176,20 @@ def dispatch(config_path, cfg, arguments, *, active=None, runtime_info=False):
 def main(argv=None):
     arguments = list(sys.argv[1:] if argv is None else argv)
     try:
+        if arguments[:1] == ['prepare-raw-intake']:
+            from .raw_intake import main as intake_main
+            return intake_main(arguments[1:])
         if arguments[:1] == ['--activation']:
+            info = arguments[2:3] == ['--runtime-info']
+            command_start = 3 if info else 2
+            if arguments[command_start:command_start + 1] == ['prepare-raw-intake']:
+                raise PipelineError('Use prepare-raw-intake without runtime options')
             active, cfg, args = prepare_activation(arguments)
-            info = args[:1] == ['--runtime-info']
             return dispatch(Path(active['config']), cfg, args[1:] if info else args,
                             active=active, runtime_info=info)
         config, args, info = split_arguments(arguments)
+        if args[:1] == ['prepare-raw-intake']:
+            raise PipelineError('Use prepare-raw-intake without runtime options')
         if args[:1] == ['controls-capture'] and args[1:] == ['--code-revision']:
             from .controls_capture import main as capture_main
             return capture_main(['--code-revision'])

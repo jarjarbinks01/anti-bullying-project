@@ -2,7 +2,97 @@
 
 每段按同一格式說明。原有 0.2 與 1.2 不納入本版運行；0.1 問卷樣本供欄位及量表核對。
 
-目前從2.1.2的四份已合併Excel開始。1.1／1.3／2.1.1是原流程提供的上游結果，不在本版重複執行；以下同時說明原階段用途及新版本接入點。
+正式配對仍從2.1.2的四份合併Excel開始。下列選用命令可獨立準備上游輸入，不切換正式入口或資料。
+
+## 選用原始資料準備
+
+在含有 `mappings/` 的 Study 2 原始碼目錄，使用同一套 Python 環境執行：
+
+```sh
+python -m study2 prepare-raw-intake --manifest /private/path/intake.json \
+  --raw-dir /private/path/1.1_raw_file --output-dir /private/path/new-workbooks
+```
+
+輸出目錄的上層必須存在。每次準備指定全新目錄；輸入驗證、轉換或工作簿驗證失敗時，既有輸出維持原狀。成功時一次交付 A/B/C/D 四份工作簿，以及只供本機保存的 `raw-intake-receipt.json`。收據記錄輸入釘選、各來源筆數、分流數及輸出雜湊。工作簿沿用原欄位和順序，來源仍以 `Survey` 標籤表示。
+
+清單是本機 JSON。頂層只包含 `format`、`mappings` 和 `sources`。`format` 填 `study2_raw_intake_v1`。`mappings` 以以下三個檔名為鍵，值為原始碼檔案的 64 位小寫 SHA-256。`sources` 的每項包含 `source_id`、`file`、`sha256`、`role`、`wave`、`mapping` 和 `sheet`。`file` 填 `--raw-dir` 下的檔名，`sha256` 填整個檔案的 SHA-256。
+
+未來批次如選用已核對的 Social Work Dream 欄位，改用 `study2_raw_intake_future_swd_v1`，並在頂層釘選 `school_dictionary`。可用 `--preview` 取代 `--output-dir`，核對整批輸入而不寫出工作簿。欄位、字典、停止條件及移交流程見[操作指南](#future-raw-intake-operator-runbook)。
+
+- `2.1.1_produce_ABCD.py`
+- `1.3.1_standardise_paperform_data.py`
+- `1.3.2_standardise_separate_school_data.py`
+
+以下 `{role}` 逐一填 `student` 和 `parent`。每個來源欄位必須與表中對應，合共 20 項及 18 份檔案。
+
+| `source_id` | `file` | `mapping` | `wave` | `sheet` |
+| --- | --- | --- | --- | --- |
+| `legacy_{role}` | 已選定的 `{role}_panel_responses_<數字>.xlsx` | `legacy_system` | `survey` | `0` |
+| `qualtrics_{role}_{t0,t1}` | 已選定的 `Study 2 Student Survey T0` 等四個角色及輪次的 `.csv` | `qualtrics` | `T0` 或 `T1` | `null` |
+| `paper_{role}_{original,log2}` | `HKU_2026_Student_final.xlsx`、`HKU_2026_Student_final_log2.xlsx` 及 Parent 對應檔案 | `paperform` | `flag` | `0` |
+| `swd_{role}_{original,log2}` | `HKU_2026_Student (Social Work Dream).xlsx`、`HKU_2026_Student (Social Work Dream)_log2.xlsx` 及 Parent 對應檔案 | `socialworkdream` | `unassigned` | `0` |
+| `school_{caritas,tungwah}_{role}` | `(T0)明愛馬鞍山中學.xlsx`、`(T0)東華三院李潤田紀念中學.xlsx`，每份各列兩項，檔名及雜湊一致 | `school_question` | `T0` | `student_sheet` 或 `parent_sheet` |
+| `school_loksin_{role}` | `樂善堂劉德student.xlsx` 或 `樂善堂劉德parent.xlsx` | `school_direct` | `T0` | `0` |
+
+Qualtrics 按第三列的 `ImportId` 讀欄位。只保留 `Finished` 為 `true` 且 `Progress` 為 100 的回應。`ResponseId` 隨答案保留。角色檢查使用對應題目欄位。同一角色的 T0/T1 有機會共用 `ImportId`，因此清單的輪次必須來自原匯出的來源證據。檔名中的日期、相同欄位或更新時間都不能證明輪次或來源。
+
+Every supported role/wave/layout requires its complete consumed ImportId inventory, including identity, school, contact, date and scale fields. Blank response cells remain valid missing answers; an absent or renamed required column stops preparation. Unknown question ImportIds also require schema review. Revised T0 profiles require all four time items and all fourteen frequency items, although these new blocks are retained only in the pinned source and are not scored by the existing analysis.
+
+紙本的正本和 log2 按次序合併。一般紙本依原規則將 `complete_T0_(Y/N)` 為 `Y` 分至 T1，其餘留在 T0。Social Work Dream 保持未分輪，分別附加到 A 和 B。紙本和學校的建立日期沿用既有批次日期。舊系統的建立和更新時間保留原值。Qualtrics 沿用原本 America/Denver 至 UTC 的轉換規則。相同內容的列保留原有重數，交既有 merged adapter 判斷。
+
+Normal-paper markers are checked as literal worksheet cells before routing: trimmed, case-insensitive `Y` retains historical T1; `N` and blank retain historical T0. Blank-marker counts are reported in the receipt. Other markers, including `Yes`, `T1`, numeric values, literal NA-like tokens, Excel errors and formulas, stop the batch with a source-slot and row-count diagnostic for review. Formula results and pandas missing-value coercion cannot authorize a wave. This guard does not reinterpret historical rows or split SWD into waves.
+
+換入正式資料前，須獨立核對已登記的合併列、重數、身分及版本，並解決任何未登記的問卷選項。收到的合併檔和原始問卷數量相符，只能證明已核對的回應成員，不能代替逐欄及其他來源核對。
+
+### Future raw intake operator runbook
+
+#### Pin the batch
+
+Work from the candidate source tree. Keep the manifest, dictionary, preview and prepared workbooks in private local storage. Use the full snapshot expected by the existing [2.1.2 workflow](#212-合併來源).
+
+Start with the [raw manifest source and mapping tables](#選用原始資料準備). Pin each of the 20 logical slots explicitly, including both sheets of each shared workbook, the four dated Qualtrics exports with verified role and wave, and the three mapping-script SHA-256 values. Set `format` to `study2_raw_intake_future_swd_v1`. Add the top-level `school_dictionary` object with `file` set to the reviewed dictionary workbook's basename and `sha256` set to its lowercase SHA-256. Keep the workbook next to the manifest. Use the separately approved 12-alias candidate or a separately reviewed successor. The dictionary needs a single sheet with the current 2.1.3 lookup columns.
+
+| SWD slot | Collector | Respondent school | Merged route |
+|---|---|---|---|
+| Student original and log2 | C `SCHOOL1` | H `student_demographics_01` | A, `socialworkdream_student` |
+| Parent original | C `SCHOOL(X)` | D `SCHOOL` | B, `socialworkdream_parent` |
+| Parent log2 | C, first `SCHOOL` | D, second `SCHOOL` | B, `socialworkdream_parent` |
+
+Column C must identify Social Work Dream on every populated row. Both log2 columns participate in the raw sparsity filter. D supplies the respondent school, including blank D cells. The workbooks retain respondent-school values, and the receipt separately records paper-form mode, collector and dictionary outcomes. The supported SWD layouts require the approved header inventory and multiplicities, including administrative columns. Missing, renamed or additional columns can change sparsity and stop preparation even when a file has a valid pin. Known unused administrative duplicates on separate-school sheets are accepted only at the documented slot and column positions. Inspect the source layout with its owner if a new field or layout is reported.
+
+#### Revised T0 Qualtrics forms (candidate)
+
+The optional `study2_raw_intake_qualtrics_t0_v2` format adds the pinned `qualtrics_student_t0_new` and `qualtrics_parent_t0_new` slots to the same inventory. They are additive: keep both original T0 slots. The ordinary T1 slots should pin the current full exports. Pin the previously accepted student T1 raw export under `historical_student_t1` (file basename and SHA-256, read from `_archive`). This is a continuity input, not another survey to merge. Use only the archive tied to the prior accepted household exception evidence.
+
+The archive checksum is not exception authority. For this format, supply the existing independently accepted private replay handoff and its separately recorded digest via `--historical-approval` and `--historical-approval-sha256`. Do not derive either from the intake manifest or manufacture a new handoff. The loader authenticates the handoff's original manifest/evidence, requires the exact approved archive and mapping bytes, reconciles the seven approved response identities, and checks each current complete row against its archived version before retaining code 5. Additional responses receive the separately approved code 6. Missing authority, changed versions, a changed archive or an expanded exception set stops preparation. The independent digest is recorded in the receipt; identifiers remain private.
+
+```sh
+python -m study2 prepare-raw-intake --manifest /private/batch/intake.json \
+  --raw-dir /private/batch/1.1_raw_file --preview \
+  --historical-approval /private/approved/handoff.json \
+  --historical-approval-sha256 "$APPROVED_HANDOFF_SHA256"
+```
+
+Use that same independently approved authority for preparation after preview. These flags do not load an installed configuration, activate a runtime, or grant approval to the current batch. The legacy and future-SWD formats accept no historical exception flags.
+
+New T0 requires recorded consent as well as Qualtrics Finished and 100% progress. A clear class/grade label supplies the grade number; unparseable labels stay blank. The two current revised forms keep the actual school answer and never infer it from the embedded distribution label. Pupil numbers and new device/online behaviour items remain in the pinned raw exports, not in the existing analytical projection. New student `親戚` is distinct from `其他`; keep the earlier approved student T1 coding only on unchanged archived rows. None of these rules turns intake preview into native admission, matching, scoring or dashboard validation.
+
+#### Preview once, then prepare
+
+```sh
+python -m study2 prepare-raw-intake --manifest /private/batch/intake.json \
+  --raw-dir /private/batch/1.1_raw_file --preview
+```
+
+Compare the preview with the source receipts. Check input counts, A/B/C/D counts, the SWD column roles, and the mapped, unmapped, missing and dictionary-delete counts. Unmapped and blank schools require review in the existing workflow. Dictionary counts use the retained school cell values during preparation. The downstream workbook reader may interpret literal tokens such as `NA` as missing during native admission. Stop for a missing or changed pin, inconsistent collector, ambiguous layout, unknown questionnaire choice or unexpected count. Resolve confirmed source or policy issues and update the manifest on evidence. The student household-choice policy must be approved before an unknown option can be prepared.
+
+After accepting the preview, run the same command with `--output-dir /private/batch/prepared` in place of `--preview`. Choose a new directory whose parent exists. Keep the four workbooks and receipt together. After a disconnect, check for a complete set and verify its receipt and workbook hashes before attempting another preparation.
+
+#### Hand off through the existing merged workflow
+
+Before an authorized switch, reconcile the prepared files against the accepted dated A/B/C/D input set. Apply date changes only through existing approved transition evidence. A date-only transition cannot authorize an edit to a registered school or other answer field. Confirm exact source keys, permanent IDs, versions and full-row multiplicity with the native registry, and resolve every rejected existing occurrence. Check that the approved processed corrections, review decisions, exclusion layers and version-bound controls still apply to the proposed inventory. Preview covers pinned input preparation and aggregate dictionary interpretation. Native admission and analytical continuity require their own evidence.
+
+The operator uses the current private update guide and existing 2.1.2 manifest, validation and coordinated activation process once the input, registry and control checks pass and the switch is authorized. Record the previous accepted input pins and recovery point before switching. If activation or post-switch checks fail, follow the existing [recovery procedure](PORTABLE_WORKFLOW.md#recovery) to restore the authorized prior input and control binding, and verify the retained or restored publication. A preparation command has no effect on those bindings.
 
 ## 1.1 登記及匯入原始資料
 
