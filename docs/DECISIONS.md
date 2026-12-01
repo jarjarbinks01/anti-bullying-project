@@ -6,6 +6,15 @@ Each entry records the date, status, choice, reason, consequences and source. St
 
 Initial entries were recorded on 2026-11-07 UTC; later entries carry their own dates. Where an older decision's original date was not established, that is stated rather than reconstructed.
 
+## Raw preparation: reject schema drift and bound historical compatibility
+
+- **Date/status:** 2026-12-01; implemented in a local source candidate only.
+- **Choice:** Offer opt-in raw preparation through the existing CLI, separate from live merged ingestion. Require complete consumed ImportIds for each reviewed role/wave/layout, permitting blank answers but refusing missing fields and unknown questions. Validate original normal-paper wave cells before missing-value coercion: Y remains T1, N/blank remain T0, other values require review.
+- **Reason:** A changed source schema must not silently become analytical missingness or a different wave. An archive checksum authenticates bytes but cannot expand a previously approved coding exception.
+- **Authority boundary:** The revised T0 compatibility lane requires the existing private replay handoff and an independently supplied accepted digest. Its pinned evidence, original archive, exact seven-response set and unchanged full response versions govern historical code 5. Future responses use the separately approved code 6; source manifests cannot select additional exceptions. No approval ledger or participant identifier is added to public source.
+- **Consequences:** Preparation does not prove or alter native identity/date-version, correction, review or exclusion continuity. These remain existing 2.1.2 admission prerequisites. No rehearsal runner, export/recovery change, live activation or deployment is included.
+- **Sources:** [Raw preparation runbook](STAGES.md#選用原始資料準備), `study2/raw_intake.py`, and synthetic CLI tests in `tests/test_raw_intake.py`.
+
 ## D001: Separate source, aggregate deployment and local research
 
 - **Date/status:** Reaffirmed by the project owner on 2026-11-07; accepted.

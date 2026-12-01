@@ -1,6 +1,6 @@
 # Project state
 
-Updated: 2026-11-10 UTC. This page describes development status, not live research data. Check the working branch and linked sources before acting.
+Updated: 2026-12-01 UTC. This page describes development status, not live research data. Check the working branch and linked sources before acting.
 
 ## Purpose and boundaries
 
@@ -11,6 +11,12 @@ Study 2 links responses about the same child, selects T0/T1 observations, preser
 - **Private local research:** source workbooks, databases, participant-level decisions, release evidence, machine configuration and credentials. These do not belong in either repository's published documentation or deployment bundle.
 
 The [decision log](DECISIONS.md) explains consequential choices. Current method definitions remain in [matching rules](MATCHING_RULES.md), [data model](DATA_MODEL.md) and [descriptive analysis](DESCRIPTIVE_ANALYSIS.md). Do not duplicate those specifications here.
+
+## Opt-in raw preparation safeguards (2026-12-01)
+
+A local source-only candidate on merged public main adds the opt-in raw-preparation CLI. It requires complete consumed questionnaire fields, refuses unknown normal-paper wave markers before missing-value conversion, and binds the historical seven-response code-5 exception to independently pinned existing private approval evidence. Blank questionnaire answers remain missing; historical Y/N/blank paper routing is unchanged. The revised forms retain their approved consent, conservative grade and distinct relatives handling. The [runbook](STAGES.md#選用原始資料準備) distinguishes preparation from native identity/control admission.
+
+The source change excludes the disposable rehearsal runner, aggregate export and recovery-v2 work. No current intake, database, decisions, installed runtime or deployment is changed. Synthetic CLI tests cover successful preparation/preview, schema drift, paper markers, independent approval, changed versions and output protection. Current real-data preparation and downstream admission were not rerun; activation and publication remain separate.
 
 ## Current recovery master (2026-11-10)
 
