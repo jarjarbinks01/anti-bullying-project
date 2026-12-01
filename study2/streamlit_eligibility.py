@@ -282,7 +282,8 @@ def load_eligibility(folder, summary, analysis, parents, *, manifest_path=None, 
         legacy='version_id' not in analysis or parents is not None and 'version_id' not in parents
         publication=_LegacyPublication(folder,summary) if legacy else None
         blob=publication.bytes('records.jsonl.gz') if publication is not None else (folder/'records.jsonl.gz').read_bytes()
-        records=[json.loads(line) for line in gzip.decompress(blob).decode('utf-8').splitlines() if line.strip()]
+        records=[json.loads(line) for line in gzip.decompress(blob).decode('utf-8').split('\n')
+                 if line.strip(' \t\r')]
         if publication is not None:
             inventory_revision(records)  # Validate unique identities and exact versions before attaching anything.
             by_id={r['submission_id']:r for r in records}
