@@ -551,6 +551,22 @@ def test_inventory_loaders_explicit_files_only(tmp_path):
     assert set(published.provenance) == {'summary', 'records'}
 
 
+@pytest.mark.parametrize('ending', ['\n', '\r\n'])
+def test_inventory_jsonl_unicode_separators(tmp_path, ending):
+    rows = [record(raw={'note': 'a\u0085b\u2028c\u2029d'}), distinct('toy-b', 'another')]
+    (tmp_path/'summary.json').write_text(json.dumps({'release_id': 'toy-release'}))
+    records_path = tmp_path/'records.jsonl.gz'
+    lines = ending.join(json.dumps(row, ensure_ascii=False) for row in rows) + ending
+    records_path.write_bytes(gzip.compress(lines.encode('utf-8')))
+
+    published = flags.load_inventory(release_folder=tmp_path)
+    assert published.records == tuple(rows)
+    assert published.revision == inventory_revision(rows)
+    records_path.write_bytes(gzip.compress((lines + '\u2028' + ending).encode('utf-8')))
+    with pytest.raises(flags.FlagError, match='inventory_file_invalid'):
+        flags.load_inventory(release_folder=tmp_path)
+
+
 def test_preview_csv_hash_pin_prevents_changed_batch(ledger, tmp_path):
     row = record()
     path = write_csv(tmp_path / 'batch.csv', marked(row))
