@@ -231,16 +231,27 @@ def dispatch(config_path, cfg, arguments, *, active=None, runtime_info=False, re
 def main(argv=None):
     arguments = list(sys.argv[1:] if argv is None else argv)
     try:
+        if arguments[:1] == ['prepare-raw-intake']:
+            from .raw_intake import main as intake_main
+            return intake_main(arguments[1:])
         # A legacy launcher must reject the leading flag, even for --runtime-info.
         require_compact = arguments[:1] == ['--require-compact-archives']
         if require_compact:
             arguments = arguments[1:]
         if require_compact or arguments[:1] == ['--activation']:
+            # Reject raw preparation before reading any selector or runtime state.
+            pending = arguments[2:] if arguments[:1] == ['--activation'] else arguments
+            if 'prepare-raw-intake' in pending:
+                _, command, _ = split_arguments(pending)
+                if command[:1] == ['prepare-raw-intake']:
+                    raise PipelineError('Use prepare-raw-intake without runtime options')
             active, cfg, args = prepare_activation(arguments)
             info = args[:1] == ['--runtime-info']
             return dispatch(Path(active['config']), cfg, args[1:] if info else args,
                             active=active, runtime_info=info, require_compact=require_compact)
         config, args, info = split_arguments(arguments)
+        if args[:1] == ['prepare-raw-intake']:
+            raise PipelineError('Use prepare-raw-intake without runtime options')
         if args[:1] == ['controls-capture'] and args[1:] == ['--code-revision']:
             from .controls_capture import main as capture_main
             return capture_main(['--code-revision'])

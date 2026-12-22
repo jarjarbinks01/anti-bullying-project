@@ -22,7 +22,11 @@ def mapping_module(path: str) -> SimpleNamespace:
     These are reviewed local project files, not instructions from survey data.
     Input file hashes are pinned in config and included in every run fingerprint.
     """
-    source = Path(path).read_text(encoding="utf-8")
+    return load_mapping_source(path, Path(path).read_text(encoding="utf-8"))
+
+
+def load_mapping_source(path: str, source: str) -> SimpleNamespace:
+    """Compile declarations from trusted project mapping source bytes."""
     tree = ast.parse(source, filename=path)
     nodes = []
     for node in tree.body:

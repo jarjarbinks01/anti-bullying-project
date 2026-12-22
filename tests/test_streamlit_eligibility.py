@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from study2.analysis_eligibility import manifest_revision
+from study2.analysis_eligibility import COPY_POLICY,MANIFEST_FORMAT,inventory_revision,manifest_revision
 from study2.descriptive_spec import VERSION,REPORT_FILES
 from study2.streamlit_eligibility import (ActiveEligibilityUnavailable,EligibilityState,
     ENVIRONMENT_KEY,SESSION_KEY,load_eligibility,prepare_eligibility,stamp_frame)
@@ -300,6 +300,54 @@ def pin_legacy_files(folder,*,logical_gzip=False):
         hashes['records.jsonl']=hashlib.sha256(gzip.decompress((folder/'records.jsonl.gz').read_bytes())).hexdigest()
         del hashes['records.jsonl.gz']
     (folder/'checksums.json').write_text(json.dumps(hashes))
+
+
+@pytest.mark.parametrize('ending', ['\n', '\r\n'])
+def test_legacy_eligibility_jsonl_unicode_separators(tmp_path, monkeypatch, ending):
+    from study2.flag_binding import CONTROL_ENV, POLICY_ENV
+    for name in (CONTROL_ENV, POLICY_ENV):
+        monkeypatch.delenv(name, raising=False)
+    marker = 'a\u0085b\u2028c\u2029d'
+    slot = dict(submission_id='toy-a', child_id='toy-child', role='student')
+    row = dict(slot, version_id='toy-version', raw_hash='a'*64, status='eligible',
+               selected_wave='T0', observed_at=marker)
+    other = dict(submission_id='toy-b', role='student', version_id='other-version',
+                 raw_hash='b'*64, selected_wave=None)
+    records = [row, other]
+    lines = ending.join(json.dumps(record, ensure_ascii=False) for record in records) + ending
+    records_path = tmp_path/'records.jsonl.gz'
+    records_path.write_bytes(gzip.compress(lines.encode('utf-8')))
+    summary = {'release_id': 'toy-release', 'descriptive': {'version': VERSION}}
+    (tmp_path/'summary.json').write_text(json.dumps(summary))
+    analysis = pd.DataFrame([dict(slot, wave='T0', dyad=False, longitudinal=False,
+                                  longitudinal_dyad=False, source_type='paper_form', identity_rules='')])
+    analysis.to_parquet(tmp_path/'analysis.parquet', index=False)
+    pd.DataFrame([dict(submission_id='toy-a', descriptive_dictionary_version='toy-dictionary')]
+                 ).to_parquet(tmp_path/'descriptive_measurements.parquet', index=False)
+    manifest = dict(format=MANIFEST_FORMAT, release_id=summary['release_id'],
+                    inventory_revision=inventory_revision(records), status='accepted',
+                    approved_by='Synthetic reviewer', approved_at='2026-11-30T00:00:00+00:00',
+                    copy_policy=COPY_POLICY, entries=[dict(submission_id='toy-a', version_id='toy-version')])
+    manifest['revision'] = manifest_revision(manifest)
+    manifest_path = tmp_path/'accepted.json'
+    manifest_path.write_text(json.dumps(manifest))
+    pin_legacy_files(tmp_path)
+
+    supplied = analysis.assign(observed_at=marker)
+    state = load_eligibility(tmp_path, summary, supplied, None, manifest_path=manifest_path)
+    assert state.ready, state.reason
+    assert state.cohort('abcd', 'student')['version_id'].tolist() == ['toy-version']
+    assert state.select(True).cohort('abcd', 'student').empty
+    mismatch = load_eligibility(tmp_path, summary, supplied.assign(version_id='wrong-version'),
+                                None, manifest_path=manifest_path)
+    assert not mismatch.ready and mismatch.reason == 'analysis_version_mismatch'
+
+    records_path.write_bytes(gzip.compress((lines + '\u2028' + ending).encode('utf-8')))
+    changed = load_eligibility(tmp_path, summary, supplied, None, manifest_path=manifest_path)
+    assert not changed.ready and changed.reason == 'legacy_release_artifact_hash_mismatch'
+    pin_legacy_files(tmp_path)
+    malformed = load_eligibility(tmp_path, summary, supplied, None, manifest_path=manifest_path)
+    assert not malformed.ready and malformed.reason == 'manual_exclusion_inputs_unavailable'
 
 
 @pytest.mark.parametrize('provenance',['none','checksums','logical_gzip','artifact'])

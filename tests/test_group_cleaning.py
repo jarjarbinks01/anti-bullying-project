@@ -1,5 +1,6 @@
 from copy import deepcopy
 from datetime import datetime,timedelta,timezone
+import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -277,6 +278,33 @@ def test_parquet_uses_verified_bytes(tmp_path,monkeypatch):
         return result
     monkeypatch.setattr(op,'_read_file',replace)
     _,data,_=op.load_bundle(bundle);assert data['analysis'].x.tolist()==[1]
+
+
+@pytest.mark.parametrize('ending', ['\n', '\r\n'])
+def test_bundle_jsonl_unicode_separators(tmp_path, ending):
+    bundle, values = fixture_bundle(tmp_path)
+    rows = list(values['records'].values())
+    rows[0]['synthetic_note'] = 'a\u0085b\u2028c\u2029d'
+    lines = ending.join(json.dumps(row, ensure_ascii=False) for row in rows) + ending
+    records_path = tmp_path/'records.jsonl.gz'
+    records_path.write_bytes(gzip.compress(lines.encode('utf-8')))
+    manifest = json.loads(bundle.read_text())
+
+    def pin_records():
+        manifest['files']['records'] = {'path': str(records_path), 'sha256': file_hash(records_path)}
+        manifest['revision'] = sha({k: v for k, v in manifest.items() if k != 'revision'})
+        bundle.write_text(json.dumps(manifest))
+
+    pin_records()
+    _, data, _ = op.load_bundle(bundle)
+    assert data['records'] == values['records']
+
+    records_path.write_bytes(gzip.compress((lines + '\u2028' + ending).encode('utf-8')))
+    with pytest.raises(PolicyError, match='input_pin_changed'):
+        op.load_bundle(bundle)
+    pin_records()
+    with pytest.raises(json.JSONDecodeError):
+        op.load_bundle(bundle)
 
 
 def test_snapshot_blocks_new_publication_even_with_unchanged_decisions(tmp_path):
