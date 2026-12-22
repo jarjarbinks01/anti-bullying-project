@@ -362,6 +362,12 @@ def test_duplicate_school_headers_outside_exact_signature_scope_refuse(names, sl
 @pytest.mark.parametrize('prefix', [
     ['--activation', 'selector.json'],
     ['--activation', 'selector.json', '--runtime-info'],
+    ['--require-compact-archives'],
+    ['--require-compact-archives', '--runtime-info'],
+    ['--require-compact-archives', '--activation', 'selector.json'],
+    ['--require-compact-archives', '--activation', 'selector.json', '--runtime-info'],
+    ['--require-compact-archives', '--activation', 'selector.json', '--runtime-info', '--runtime-info'],
+    ['--activation', 'selector.json', '--config', 'config.json', '--runtime-info'],
     ['--config', 'config.json'],
     ['--runtime-info', '--config', 'config.json'],
     ['--config=config.json', '--runtime-info'],

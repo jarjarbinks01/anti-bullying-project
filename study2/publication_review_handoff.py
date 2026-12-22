@@ -23,7 +23,7 @@ def _native():
     return coordinated_update
 
 
-def draft_review(components):
+def draft_review(components, *, cfg=None):
     """Return a plan and deliberately unaccepted template for independent review.
 
     A group-policy approval is an input to native staging. It is never reused
@@ -48,6 +48,10 @@ def draft_review(components):
     plan['format'] = 'study2_coordinated_publication_plan_v1'
     plan['gate_selection'] = {**deepcopy(plan['old_selection']),
                               'coordinated_update_gate': True}
+    if cfg is not None:
+        from .lean_recovery import code_identity, provenance_format
+        if provenance_format(cfg):
+            plan['runtime_contract'] = code_identity()
     plan['revision'] = native.sha(plan)
     template = {
         'format': 'study2_independent_update_review_v1',

@@ -29,7 +29,7 @@ HOUSEKEEPING_COMMANDS = frozenset({
     'publish', 'rollback', 'restore', 'status', 'storage-report', 'storage-migrate',
     'storage-gc', 'checkpoint', 'checkpoint-restore', 'schedule',
 })
-REVIEWED_COMMANDS = frozenset({'reviewed-publish', 'reviewed-recover', 'reviewed-session'})
+REVIEWED_COMMANDS = frozenset({'reviewed-publish', 'reviewed-recover', 'reviewed-session', 'reviewed-publish-and-retire'})
 
 
 def split_arguments(arguments):
@@ -120,20 +120,71 @@ def configured_environment(cfg, active=None):
                 os.environ[key] = value
 
 
-def _legacy_cli(config_path, arguments):
+def _legacy_cli(config_path, arguments, *, expected_config=None):
     from .cli import main as native_main
     previous = sys.argv
     try:
         sys.argv = ['study2', '--config', str(config_path), *arguments]
+        if expected_config is not None:
+            return native_main(expected_config=expected_config)
         return native_main()
     finally:
         sys.argv = previous
 
 
-def dispatch(config_path, cfg, arguments, *, active=None, runtime_info=False):
+def _require_compact_update(cfg, args):
+    # This gate runs before transition housekeeping, state access or a manifest write.
+    from .lean_recovery import compact_archives
+    if not compact_archives(cfg) or not cfg.get('coordinated_update', {}).get('selection_path'):
+        raise PipelineError('Compact archives require a selected, managed v2 single-master configuration')
+    if cfg.get('checkpoint_policy', {}).get('latest_complete_only', False) is not False:
+        raise PipelineError('Weekly storage requires automatic pruning to be disabled')
+    if not args or args[0] not in {'--runtime-info', 'manifest', 'run', 'checkpoint', 'reviewed-publish-and-retire'}:
+        raise PipelineError('Unsupported compact weekly command')
+    if args[0] == '--runtime-info' and len(args) != 1:
+        raise PipelineError('Runtime inspection requires a separate command')
+    if args[0] == 'run' and ('--no-publish' not in args or '--force' in args):
+        raise PipelineError('Weekly calculation requires --no-publish and forbids --force')
+    state = Path(cfg['state_dir'])
+    # The native checkpoint command alone can retire a completed journal.
+    # Its normal checks refuse incomplete, malformed or unverified transitions.
+    if args[0] != 'checkpoint' and os.path.lexists(state/'COORDINATED_UPDATE.json'):
+        raise PipelineError('Resolve the existing publication journal before another weekly operation')
+    if args[0] != 'checkpoint' and os.path.lexists(state/'CHECKPOINT_PENDING.json'):
+        raise PipelineError('Finish the pending checkpoint before another weekly operation')
+
+
+def _admit_weekly_controls(cfg, active):
+    """Verify selected controls and their recovery coverage before any housekeeping."""
+    from .coordinated_update import _options
+    from .flag_binding import resolve_current, MANIFEST_ENV
+    from .lean_recovery import recovery_assets
+    _options(cfg)
+    selected = active.get('environment', {})
+    if any(not selected.get(key) for key in ENVIRONMENT_PATHS):
+        raise PipelineError('Weekly storage requires explicit managed controls')
+    bound = resolve_current(cfg)
+    if bound is None or Path(selected[MANIFEST_ENV]).resolve() != Path(bound).resolve():
+        raise PipelineError('Weekly managed controls did not resolve the selected manifest')
+    recovery_assets(cfg)
+
+
+def dispatch(config_path, cfg, arguments, *, active=None, runtime_info=False, require_compact=False):
+    from .lean_recovery import provenance_format
+    if require_compact:
+        if active is None:
+            raise PipelineError('Weekly storage requires a selected runtime')
+        _require_compact_update(cfg, ['--runtime-info', *arguments] if runtime_info else arguments)
+    if provenance_format(cfg):
+        from .lean_recovery import normalize_config
+        cfg = normalize_config(cfg)
     command = arguments[0] if arguments else ''
     with configured_environment(cfg, active):
+        if require_compact:
+            _admit_weekly_controls(cfg, active)
         if command in REVIEWED_COMMANDS:
+            if runtime_info and command == 'reviewed-publish-and-retire':
+                raise PipelineError('--runtime-info cannot be combined with publication')
             from .reviewed_switch_entry import run
             return run(cfg, arguments)
         from .coordinated_update import require_available
@@ -141,18 +192,20 @@ def dispatch(config_path, cfg, arguments, *, active=None, runtime_info=False):
         if command in HOUSEKEEPING_COMMANDS and not runtime_info:
             from .journal_retirement import retire_if_complete
             retire_if_complete(cfg)
-        from .flag_binding import MANIFEST_ENV, resolve_current
-        from .flag_binding import historical_current
-        historical_read = (runtime_info or command in {'controls-capture', 'static-export', 'dashboard', 'manifest', 'review-prepare'} or
-                           command == 'run' and '--no-publish' in arguments) and historical_current(cfg)
-        bound = resolve_current(cfg, historical_read=True) if historical_read else resolve_current(cfg)
-        if bound is not None:
-            os.environ[MANIFEST_ENV] = str(bound)
-            from .lean_recovery import recovery_assets
-            recovery_assets(cfg)
+        if not require_compact:
+            from .flag_binding import MANIFEST_ENV, resolve_current
+            from .flag_binding import historical_current
+            historical_read = (runtime_info or command in {'controls-capture', 'static-export', 'dashboard', 'manifest', 'review-prepare'} or
+                               command == 'run' and '--no-publish' in arguments) and historical_current(cfg)
+            bound = resolve_current(cfg, historical_read=True) if historical_read else resolve_current(cfg)
+            if bound is not None:
+                os.environ[MANIFEST_ENV] = str(bound)
+                from .lean_recovery import recovery_assets
+                recovery_assets(cfg)
         if runtime_info:
             from .lean_recovery import enabled
-            print(json.dumps({'runtime': str(ROOT), 'runner': str(ROOT/'study2/runner.py'),
+            storage = {'compact_archives': True, 'recovery_provenance': provenance_format(cfg)} if require_compact else {}
+            print(json.dumps({**storage, 'runtime': str(ROOT), 'runner': str(ROOT/'study2/runner.py'),
                 'config': str(config_path), 'state_dir': cfg['state_dir'],
                 'lean_recovery': enabled(cfg), 'command': arguments,
                 'update_executed': False, 'checkpoint_executed': False}, indent=2))
@@ -170,6 +223,8 @@ def dispatch(config_path, cfg, arguments, *, active=None, runtime_info=False):
         if command == 'review-prepare':
             from .review_preparation import main as review_main
             return review_main(['--config', str(config_path), *arguments[1:]])
+        if require_compact:
+            return _legacy_cli(config_path, arguments, expected_config=cfg)
         return _legacy_cli(config_path, arguments)
 
 
@@ -179,14 +234,21 @@ def main(argv=None):
         if arguments[:1] == ['prepare-raw-intake']:
             from .raw_intake import main as intake_main
             return intake_main(arguments[1:])
-        if arguments[:1] == ['--activation']:
-            info = arguments[2:3] == ['--runtime-info']
-            command_start = 3 if info else 2
-            if arguments[command_start:command_start + 1] == ['prepare-raw-intake']:
-                raise PipelineError('Use prepare-raw-intake without runtime options')
+        # A legacy launcher must reject the leading flag, even for --runtime-info.
+        require_compact = arguments[:1] == ['--require-compact-archives']
+        if require_compact:
+            arguments = arguments[1:]
+        if require_compact or arguments[:1] == ['--activation']:
+            # Reject raw preparation before reading any selector or runtime state.
+            pending = arguments[2:] if arguments[:1] == ['--activation'] else arguments
+            if 'prepare-raw-intake' in pending:
+                _, command, _ = split_arguments(pending)
+                if command[:1] == ['prepare-raw-intake']:
+                    raise PipelineError('Use prepare-raw-intake without runtime options')
             active, cfg, args = prepare_activation(arguments)
+            info = args[:1] == ['--runtime-info']
             return dispatch(Path(active['config']), cfg, args[1:] if info else args,
-                            active=active, runtime_info=info)
+                            active=active, runtime_info=info, require_compact=require_compact)
         config, args, info = split_arguments(arguments)
         if args[:1] == ['prepare-raw-intake']:
             raise PipelineError('Use prepare-raw-intake without runtime options')

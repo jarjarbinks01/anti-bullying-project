@@ -78,6 +78,87 @@ def test_same_adult_gate_remains_in_effect_for_paired_parent_phq():
     assert phq['paired_valid_n'] == 40 and phq['mean_change'] == 1
 
 
+def test_paired_detail_keeps_exact_availability_without_building_distributions():
+    import cProfile
+    import pstats
+
+    from study2.static_export import pair_details
+
+    frame = rows('parent', 'acbd').iloc[:8].copy()
+    frame['PHQ_total'] = [1., 3., 4., None, None, 8., None, None]
+    profiler = cProfile.Profile()
+    result = profiler.runcall(pair_details, frame, 'parent', ('all',))
+    phq = result.loc[result['variable_id'].eq('PHQ_total')].iloc[0]
+    assert phq[['pairs_n', 'paired_valid_n', 'paired_missing_n',
+                'only_t0_valid_n', 'only_t1_valid_n', 'both_missing_n']].tolist() == [4, 1, 3, 1, 1, 1]
+    assert phq[['t0_mean', 't1_mean', 'mean_change', 'pair_detail_status']].tolist() == [1., 3., 2., 'available']
+    by_name = {name: row[1] for (file, _, name), row in pstats.Stats(profiler).stats.items()
+               if file.endswith('/study2/descriptive_exploration.py')}
+    redundant = {name: by_name[name] for name in ('numeric_summary', 'shared_bins', '_histogram') if name in by_name}
+    assert not redundant, f'Paired availability performed discarded distribution work: {redundant}'
+
+
+def test_paired_detail_refuses_incomplete_formal_pairs():
+    from study2.static_export import pair_details
+
+    incomplete = rows('parent', 'acbd').iloc[:3]
+    with pytest.raises(PipelineError, match='formal pair structure is incomplete'):
+        pair_details(incomplete, 'parent', ('all',))
+
+
+def test_empty_export_slices_keep_explicit_counts_without_preparing_values():
+    import cProfile
+    import pstats
+
+    from study2.descriptives import filter_cohort
+
+    frame = rows(mode='abcd').iloc[:3].copy()
+    frame['anchor_mainstream'] = [True, True, False]
+    frame['anchor_school'] = ['Synthetic A', 'Synthetic A', 'Synthetic B']
+    frame['anchor_source_type'] = ['qualtrics', 'paperform', 'qualtrics']
+    frame['PHQ_total'] = [1., 2., 11.]
+    frame['PHQ_total__status'] = ['outside_report_range', 'valid', 'valid']
+    scope = dict(mainstream=True, schools=('Synthetic A',), sources=('qualtrics',))
+    variables = ('PHQ_total', 'phq_band', 'TBV_prevalence1', 'dem_birthplace')
+    selected, _ = filter_cohort(frame, **scope)
+    profiler = cProfile.Profile()
+    table = profiler.runcall(statistics, selected, 'student', ('all', 'female'), selected_variables=variables)
+
+    empty = table.loc[table['group'].eq('female') | table['wave'].eq('T1')]
+    assert len(empty) == 3 * len(table.loc[table['group'].eq('all') & table['wave'].eq('T0')])
+    assert (empty[['sample_n', 'valid_n', 'missing_n', 'outside_range_n', 'denominator']] == 0).all().all()
+    assert empty['missing_detail'].eq('{}').all()
+    assert empty[['mean', 'sd', 'proportion']].isna().all().all()
+
+    phq = table.loc[table['group'].eq('all') & table['wave'].eq('T0') & table['variable_id'].eq('PHQ_total')].iloc[0]
+    assert phq[['sample_n', 'valid_n', 'missing_n', 'outside_range_n']].tolist() == [1, 0, 1, 1]
+    assert json.loads(phq['missing_detail']) == {'outside_report_range': 1}
+    band = table.loc[table['group'].eq('all') & table['wave'].eq('T0') & table['variable_id'].eq('phq_band')]
+    assert band.loc[band['category_code'].eq('0_2'), 'numerator'].item() == 1
+
+    frame.loc[0, ['anchor_gender', 'PHQ_total', 'PHQ_total__status']] = ['1', 3., 'valid']
+    changed, _ = filter_cohort(frame, **scope)
+    updated = statistics(changed, 'student', ('female',), selected_variables=variables)
+    phq = updated.loc[updated['wave'].eq('T0') & updated['variable_id'].eq('PHQ_total')].iloc[0]
+    assert phq[['sample_n', 'valid_n', 'missing_n', 'outside_range_n', 'mean']].tolist() == [1, 1, 0, 0, 3.]
+    calls = sum(row[1] for (_, _, name), row in pstats.Stats(profiler).stats.items() if name == 'values_and_status')
+    assert calls == len(variables), f'{calls} value/status preparations for {len(variables)} populated metrics'
+
+
+def test_empty_statistics_do_not_hide_an_ambiguous_score_column():
+    frame = rows(mode='abcd').iloc[:0]
+    ambiguous = pd.concat([frame, frame[['PHQ_total']]], axis=1)
+    with pytest.raises((TypeError, ValueError)):
+        statistics(ambiguous, 'student', selected_variables=('PHQ_total',))
+
+
+def test_empty_statistics_preserve_categorical_status_refusal():
+    frame = rows(mode='abcd').iloc[:0].copy()
+    frame['PHQ_total__status'] = pd.Categorical([], categories=['valid'])
+    with pytest.raises(TypeError, match='missing'):
+        statistics(frame, 'student', selected_variables=('PHQ_total',))
+
+
 def test_histogram_rare_tails_merge_across_empty_bins_without_losing_n():
     frame = rows()
     frame['PHQ_total'] = 0.

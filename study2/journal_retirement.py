@@ -283,7 +283,7 @@ def retire_completed(cfg, *, expected_sha256, expected_side, archive_directory, 
 
 
 
-def retire_if_complete(cfg):
+def retire_if_complete(cfg, *, expected_plan=None):
     """Retire a complete hinted journal; never recover or create history.
 
     The bounded hint is not authority. ``retire_completed`` verifies exact bytes
@@ -308,6 +308,9 @@ def retire_if_complete(cfg):
          'journal_requires_native_recovery')
     side = value.get('recovered_to', 'target')
     need(side in ('old', 'target'), 'unknown_completed_journal_outcome')
+    if expected_plan is not None:
+        need(side == 'target' and all(value.get(key) == item for key, item in expected_plan.items()),
+             'completed_outcome_does_not_match_publication')
     digest = hashlib.sha256(raw).hexdigest()
     root = cfg.get('coordinated_update', {}).get('review_root')
     need(isinstance(root, str) and bool(root), 'managed_review_root_required')

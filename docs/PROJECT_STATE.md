@@ -1,10 +1,10 @@
 # Project state
 
-Updated: 2026-12-01 UTC. This page describes development status, not live research data. Check the working branch and linked sources before acting.
+Updated 2026-12-22 HKT. This page describes development status, not live research data. Check the working branch and linked sources before acting.
 
 ## Purpose and boundaries
 
-Study 2 links responses about the same child, selects T0/T1 observations, preserves human review decisions and presents research summaries. The input boundary is the four already-merged A/B/C/D workbooks. Collection and upstream merging remain separate; no T2 workflow is included.
+Study 2 links responses about the same child, selects T0/T1 observations, preserves human review decisions and presents research summaries. The normal update starts with four merged A/B/C/D workbooks. An optional preparation step builds them from pinned raw inputs. The pipeline covers T0 and T1 only.
 
 - **Public source:** [anti-bullying-project](https://github.com/jarjarbinks01/anti-bullying-project), containing reusable pipeline/dashboard code, generic decisions and methods, and synthetic tests.
 - **Private deployment:** `jarjarbinks01/study2-dashboard-deployment`, containing the approved generated aggregate application and its snapshot manifest. Vercel deploys this repository.
@@ -14,9 +14,43 @@ The [decision log](DECISIONS.md) explains consequential choices. Current method 
 
 ## Opt-in raw preparation safeguards (2026-12-01)
 
-A local source-only candidate on merged public main adds the opt-in raw-preparation CLI. It requires complete consumed questionnaire fields, refuses unknown normal-paper wave markers before missing-value conversion, and binds the historical seven-response code-5 exception to independently pinned existing private approval evidence. Blank questionnaire answers remain missing; historical Y/N/blank paper routing is unchanged. The revised forms retain their approved consent, conservative grade and distinct relatives handling. The [runbook](STAGES.md#選用原始資料準備) distinguishes preparation from native identity/control admission.
+Use [prepare-raw-intake](STAGES.md#選用原始資料準備) as a standalone command.
+It rejects runtime options before opening a selector. Reserve the compact
+archive flag for the managed weekly update after checking the four workbooks.
 
-The source change excludes the disposable rehearsal runner, aggregate export and recovery-v2 work. No current intake, database, decisions, installed runtime or deployment is changed. Synthetic CLI tests cover successful preparation/preview, schema drift, paper markers, independent approval, changed versions and output protection. Current real-data preparation and downstream admission were not rerun; activation and publication remain separate.
+Preparation requires the complete questionnaire schema and keeps blank
+answers missing. Normal paper forms route Y to T1 and N or blank to T0.
+Unknown markers stop preparation. The revised forms retain their consent
+and grade rules. Historical code 5 requires independent approval for the
+seven exact response versions. New relatives answers use code 6.
+Verify permanent IDs, approved dates, corrections and exclusions separately
+before the 2.1.2 update.
+
+## Exporter and compact recovery integration (2026-12-22)
+
+This branch brings together the reviewed exporter and streaming recovery R2
+with standalone raw preparation. Scoring, matching and exclusion policies
+are unchanged. Release identities stay bound to the code
+that produced them. Full-size performance of the combined changes remains
+unmeasured. Repository publication, operator approval, activation, export and
+dashboard delivery are separate decisions.
+
+- [Dashboard preparation](STATIC_RESEARCHER_DASHBOARD.md#generation-cost)
+  reuses grade selections within a group, wave and metric and prepares detached
+  JSON values for delivery. Both exclusion modes retain the same typed hashes,
+  ordering, missing values and input checks. Parent PHQ pairing still requires
+  confirmed adult continuity. See [D017](DECISIONS.md#d017-reuse-grade-selections-and-prepare-browser-values-locally).
+- [Compact restore verification](PORTABLE_WORKFLOW.md#compact-checkpoint-restore-verification)
+  streams canonical tracking rows from the restored database, checks the
+  complete archive and authenticates the review image. The source, archived
+  and restored database inventories must agree. Keep prior history checks and
+  both full restore proofs. See [D018](DECISIONS.md#d018-verify-compact-tracking-against-the-restored-database).
+
+The [decision log](DECISIONS.md) records the prerequisites in D011 through
+D016, including typed hashing, versioned recovery and compact archives.
+Follow the [guarded weekly workflow](PORTABLE_WORKFLOW.md#guarded-weekly-update)
+for opt-in use. Never replay a successful calculation after an interruption.
+Check its result and recover any pending operation before proceeding.
 
 ## Current recovery master (2026-11-10)
 

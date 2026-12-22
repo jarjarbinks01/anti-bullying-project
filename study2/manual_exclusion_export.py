@@ -1,10 +1,14 @@
 """Optional protected ON aggregates. Canonical OFF assets are never duplicated."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
+import json
 import math
 import re
 
 from .presentation.analysis_eligibility import (EligibilityError, POLICY, HASH_SCHEME, inventory_revision,
-    project_eligibility, projected_cohorts, scope_overlay, sha, _need, _hash)
+    project_eligibility, projected_cohorts, scope_overlay, _need, _hash)
+from .presentation.streaming_hash import streaming_sha as sha
 from .common import digest, plain
 
 FORMAT = 'study2_manual_exclusion_v1'
@@ -12,12 +16,79 @@ ASSET = 'manual-exclusion.js'
 GLOBAL = 'STUDY2_MANUAL_EXCLUSION'
 
 
+def _plain_json_types(value):
+    kind = type(value)
+    if kind is dict:
+        return all(type(key) is str and _plain_json_types(item) for key, item in value.items())
+    if kind is list:
+        return all(map(_plain_json_types, value))
+    return kind in (str, int, float, bool, type(None))
+
+
+class _ExportTypedHashes:
+    """Keep the last exact JSON key per aggregate slot for one export."""
+
+    def __init__(self, max_bytes=256 * 1024 * 1024):
+        self._last = {}
+        self._key_bytes = 0
+        self._max_bytes = max_bytes
+
+    def clear(self):
+        self._last.clear()
+        self._key_bytes = 0
+
+    def __call__(self, slot, value):
+        try:
+            key = (json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')
+                   if _plain_json_types(value) else None)
+        except (ValueError, OverflowError, RecursionError):
+            key = None
+        previous = self._last.get(slot)
+        if previous is not None:
+            if previous[0] == key:
+                return previous[1]
+            self._key_bytes -= len(previous[0])
+            del self._last[slot], previous
+        if key is None or self._key_bytes + len(key) > self._max_bytes:
+            del key
+            return sha(value)
+        # Populate only after the streaming typed hash accepts the value.
+        revision = sha(value)
+        self._last[slot] = (key, revision)
+        self._key_bytes += len(key)
+        return revision
+
+
+_EXPORT_TYPED_HASHES = ContextVar('export_typed_hashes', default=None)
+
+
+@contextmanager
+def export_typed_hashes():
+    token = _EXPORT_TYPED_HASHES.set(_ExportTypedHashes())
+    try:
+        yield
+    finally:
+        _EXPORT_TYPED_HASHES.reset(token)
+
+
+def discard_export_hashes():
+    """Release exact-content keys before assembling the delivery scripts."""
+    cache = _EXPORT_TYPED_HASHES.get()
+    if cache is not None:
+        cache.clear()
+
+
+def aggregate_sha(slot, value):
+    cache = _EXPORT_TYPED_HASHES.get()
+    return sha(value) if cache is None else cache(slot, value)
+
+
 def _base(snapshot, scope_export):
     from .static_export import pack_snapshot
     return dict(format=FORMAT, hash_scheme=HASH_SCHEME, status='unavailable', code='accepted_manifest_required',
                 release_id=snapshot['release_id'], revision=None, inventory_revision=None,
-                policy=POLICY, off=dict(snapshot_revision=sha(plain(pack_snapshot(snapshot))),
-                                       scope_revision=sha(plain(scope_export))),
+                policy=POLICY, off=dict(snapshot_revision=aggregate_sha('off_snapshot', plain(pack_snapshot(snapshot))),
+                                       scope_revision=aggregate_sha('off_scope', plain(scope_export))),
                 on=None, on_revision=None, impact=None)
 
 
@@ -56,7 +127,9 @@ def build_manual_export(snapshot, scope_export, records, analysis, parents, meas
                                          snapshot['release_id'], panel=panel)
         revision, inventory = manifest['revision'], inventory_revision(records)
         scopes = projected_cohorts(records, analysis, parents, measurements, projection, panel=panel)
-        active = deepcopy(snapshot)
+        # Keep metadata independent and in its original order. OFF views
+        # remain read-only and ON always rebuilds its own complete views.
+        active = deepcopy({**snapshot, 'views': []})
         # build_views does not open its folder when exact prepared scopes are given.
         active['views'] = build_views(analysis, parents, measurements, summary, '.',
             snapshot['minimum_cell_n'], progress, prepared_scopes=scopes,
@@ -133,7 +206,7 @@ def build_manual_export(snapshot, scope_export, records, analysis, parents, meas
         wrapper.update(status='available', code=None, revision=revision,
                        inventory_revision=inventory, impact=projection.impact,
                        on=dict(snapshot=plain(pack_snapshot(active)), scope_export=scope))
-        wrapper['on_revision'] = sha(wrapper['on'])
+        wrapper['on_revision'] = aggregate_sha('on_bundle', wrapper['on'])
         validate_manual_export(wrapper, snapshot, scope_export)
     except EligibilityError as error:
         wrapper = _base(snapshot, scope_export)
@@ -329,8 +402,8 @@ def validate_manual_export(wrapper, snapshot, scope_export):
         'revision', 'inventory_revision', 'policy', 'off', 'on', 'on_revision', 'impact'}, 'invalid_manual_wrapper')
     _need(wrapper['format'] == FORMAT and wrapper['hash_scheme'] == HASH_SCHEME and wrapper['release_id'] == snapshot['release_id']
           and wrapper['policy'] == POLICY and wrapper['off'] == {
-              'snapshot_revision': sha(plain(pack_snapshot(snapshot))),
-              'scope_revision': sha(plain(scope_export))}, 'manual_off_binding_mismatch')
+              'snapshot_revision': aggregate_sha('off_snapshot', plain(pack_snapshot(snapshot))),
+              'scope_revision': aggregate_sha('off_scope', plain(scope_export))}, 'manual_off_binding_mismatch')
     if wrapper['status'] == 'unavailable':
         _need(isinstance(wrapper['code'], str) and re_token(wrapper['code']) and
               all(wrapper[k] is None for k in ('revision', 'inventory_revision', 'on', 'on_revision', 'impact')),
@@ -339,7 +412,7 @@ def validate_manual_export(wrapper, snapshot, scope_export):
     _need(wrapper['status'] == 'available' and wrapper['code'] is None and
           _hash(wrapper['revision']) and _hash(wrapper['inventory_revision']) and
           isinstance(wrapper['on'], dict) and set(wrapper['on']) == {'snapshot', 'scope_export'} and
-          wrapper['on_revision'] == sha(wrapper['on']), 'invalid_manual_on_binding')
+          wrapper['on_revision'] == aggregate_sha('on_bundle', wrapper['on']), 'invalid_manual_on_binding')
     on = _validate_on_shape(wrapper['on']['snapshot'], snapshot)
     _need(set(on) == set(snapshot) | {'eligibility_context'} and on.get('release_id') == snapshot['release_id'],
           'manual_on_release_mismatch')

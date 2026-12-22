@@ -157,18 +157,44 @@ def _saved_tracking_revision(data):
     return _tracking_digest(_tracking_tables_json(data, data.__getitem__))
 
 
+def _tracking_bytes(db, revision):
+    # Same bytes as dumps({'schema_version': ..., 'tables': workspace_snapshot(db)}).
+    yield ('{"schema_version": ' + dumps(dyads.SCHEMA_VERSION) + ', "tables": ').encode()
+    block = bytearray()
+    for part in _tracking_json(db):
+        block.extend(part.encode())
+        if len(block) >= 256 * 1024:
+            revision.update(block)
+            yield bytes(block)
+            block.clear()
+    revision.update(block)
+    yield bytes(block)
+    yield b'}'
+
+
+def tracking_digests(db):
+    """Hash the canonical table stream and complete recovery bytes in one pass."""
+    revision, logical = hashlib.sha256(), hashlib.sha256()
+    for chunk in _tracking_bytes(db, revision):
+        logical.update(chunk)
+    return revision.hexdigest(), logical.hexdigest()
+
+
+def tracking_archive(db, path, *, level=5):
+    from .artifacts import write_gzip
+    revision = hashlib.sha256()
+    logical = write_gzip(_tracking_bytes(db, revision), path, level=level)
+    return revision.hexdigest(), logical
+
+
 def _write_tracking(db, path):
     """Stream a compatible administrative backup; return its tracking revision."""
     temporary = path.with_suffix(path.suffix + '.tmp')
     value = hashlib.sha256()
     try:
-        with temporary.open('w', encoding='utf-8') as stream:
+        with temporary.open('wb') as stream:
             temporary.chmod(0o600)
-            stream.write('{"schema_version": ' + dumps(dyads.SCHEMA_VERSION) + ', "tables": ')
-            for part in _tracking_json(db):
-                stream.write(part)
-                value.update(part.encode('utf-8'))
-            stream.write('}')
+            stream.writelines(_tracking_bytes(db, value))
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -230,8 +256,13 @@ def backup_tracking(db, cfg, reason='manual', promote=True):
     Callers hold the main writer lock.
     """
     from .review_core import backup_workspace
-    from .lean_recovery import enabled
-    tracking_hash = workspace_revision(db)
+    from .lean_recovery import compact_archives, enabled
+    compact = compact_archives(cfg)
+    if compact:
+        tracking_hash, expected_logical = tracking_digests(db)
+    else:
+        tracking_hash = workspace_revision(db)
+    reuse = None
     review = backup_workspace(cfg, 'dyad_' + reason)
     review_hash = file_hash(Path(review)) if review else None
     pointer = Path(cfg['state_dir']) / 'DYAD_LEDGER.json'
@@ -243,14 +274,31 @@ def backup_tracking(db, cfg, reason='manual', promote=True):
         del saved_data
         if prior['hash'] != saved['tracking_hash']:
             raise PipelineError('Administrative recovery index mismatch')
-        if saved['tracking_hash'] == tracking_hash and _review_snapshot_hash(saved) == review_hash:
-            return prior['bundle']
+        if saved['tracking_hash'] == tracking_hash:
+            if _review_snapshot_hash(saved) == review_hash:
+                return prior['bundle']
+            # A review-only change needs a new manifest and review snapshot.
+            if compact and 'tracking.json.gz' in saved['files']:
+                reuse = Path(prior['bundle'])/'tracking.json.gz'
     folder = Path(cfg['state_dir']) / 'dyad_backups' / ('bundle_' + uuid.uuid4().hex)
     secure_directory(folder)
-    ledger = folder / 'tracking.json'
-    if _write_tracking(db, ledger) != tracking_hash:
+    if compact:
+        ledger = folder / 'tracking.json.gz'
+        if reuse is not None:
+            from .checkpoints import reuse_tracking
+            reuse_tracking(reuse, ledger, saved, expected_logical)
+            written, logical = tracking_hash, expected_logical
+        else:
+            written, logical = tracking_archive(db, ledger)
+        if logical != expected_logical:
+            raise PipelineError('Tracking bytes changed during backup')
+    else:
+        ledger = folder / 'tracking.json'
+        written, logical = _write_tracking(db, ledger), None
+    if written != tracking_hash:
         raise PipelineError('Administrative tracking changed during backup')
-    ledger.chmod(0o600)
+    if reuse is None:
+        ledger.chmod(0o600)
     if review:
         # Both paths are immutable snapshots. Share their storage without
         # linking the live workspace; deleting either path keeps the other.
@@ -263,6 +311,8 @@ def backup_tracking(db, cfg, reason='manual', promote=True):
     manifest = {'at': utcnow(), 'reason': reason, 'release_id': release['release_id'] if release else None,
                 'files': {p.name: file_hash(p) for p in folder.iterdir() if p.is_file()},
                 'tracking_hash': tracking_hash, 'schema_version': dyads.SCHEMA_VERSION}
+    if logical is not None:
+        manifest['tracking_logical_sha256'] = logical
     atomic_json(folder / 'manifest.json', manifest)
     (folder / 'manifest.json').chmod(0o600)
     # Last-known administrative history is kept outside release rollback.
@@ -295,8 +345,7 @@ def _require_review_history(saved, live):
         raise PipelineError('Current review history cannot be verified') from error
 
 
-def verify_bundle(folder, *, current_review=None):
-    folder = Path(folder)
+def _authenticated_bundle(folder):
     if (folder/'tracking.retention.json').is_file():
         raise PipelineError('This physical administrative backup was pruned; restore the latest complete checkpoint')
     manifest = json.loads((folder / 'manifest.json').read_text())
@@ -305,12 +354,122 @@ def verify_bundle(folder, *, current_review=None):
     for name, expected in manifest['files'].items():
         if Path(name).name != name or file_hash(folder / name) != expected:
             raise PipelineError('登記備份指紋不符')
-    if (folder/'tracking.json').is_file():data=json.loads((folder/'tracking.json').read_text())['tables']
+    encodings = {'tracking.json', 'tracking.json.gz'}
+    declared = encodings.intersection(manifest['files'])
+    if (len(declared) != 1 or declared != {name for name in encodings if (folder/name).exists()}
+            or any((folder/name).is_symlink() for name in encodings)):
+        raise PipelineError('Expected exactly one authenticated tracking file')
+    return manifest
+
+
+def _proof_member(path):
+    """The restored proof tree is private. Reject aliases and changing files."""
+    if path.is_symlink() or not path.is_file():
+        raise PipelineError('Expected a regular restored checkpoint file')
+    st = path.stat()
+    if st.st_nlink != 1:
+        raise PipelineError('Aliased restored checkpoint file')
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _verify_compact_restore(root, files):
+    """Bind the portable ledger to the actual newly restored databases.
+
+    Only the compact checkpoint writer promises this exact canonical stream.
+    Independent ledgers may be older and still need verify_bundle and history checks.
+    """
+    import gzip
+    import zlib
+
+    main = root/'study2.sqlite'
+    review = root/'review.sqlite'
+    folder = root/'recovered_tracking'
+    has_review = 'review.sqlite.gz' in files
+    databases = [main, review] if has_review else [main]
+    if has_review != os.path.lexists(review):
+        raise PipelineError('Restored review database inventory mismatch')
+
+    def snapshot():
+        for path in databases:
+            if any(os.path.lexists(str(path)+suffix) for suffix in ('-wal', '-shm', '-journal')):
+                raise PipelineError('Unexpected restored database sidecar')
+        return {path: _proof_member(path) for path in databases}
+
+    before = snapshot()
+    for path in databases:
+        entry = files.get(path.name+'.gz', {})
+        if (entry.get('gzip') is not True or entry.get('restore_path') != path.name
+                or file_hash(path) != entry.get('uncompressed_sha256')):
+            raise PipelineError('Restored database differs from the checkpoint')
+    db = sqlite3.connect(main.resolve().as_uri()+'?mode=ro', uri=True)
+    try:
+        db.row_factory = sqlite3.Row
+        db.execute('PRAGMA query_only=ON')
+        db.execute('BEGIN')
+        if not dyads.exists(db):
+            if os.path.lexists(folder) or any(f.startswith('recovered_tracking/') for f in files):
+                raise PipelineError('Unexpected tracking bundle without registry')
+            if snapshot() != before:
+                raise PipelineError('Restored database changed during verification')
+            return None
+        expected = {'tracking.json.gz'}
+        if has_review:
+            expected.add('review.sqlite.gz')
+        if (folder.is_symlink() or not folder.is_dir()
+                or {p.name for p in folder.iterdir()} != expected | {'manifest.json'}):
+            raise PipelineError('Restored tracking inventory mismatch')
+        members = {folder/name: _proof_member(folder/name) for name in expected | {'manifest.json'}}
+        manifest_path = folder/'manifest.json'
+        if file_hash(manifest_path) != files.get('recovered_tracking/manifest.json', {}).get('sha256'):
+            raise PipelineError('Restored tracking manifest mismatch')
+        manifest = _authenticated_bundle(folder)
+        if set(manifest['files']) != expected or any(
+                files.get('recovered_tracking/'+name, {}).get('sha256') != value
+                for name, value in manifest['files'].items()):
+            raise PipelineError('Tracking files disagree with checkpoint')
+        # The outer restore already ran integrity_check and foreign_key_check.
+        # Only the identical compressed and logical review image can share that proof.
+        review_hash = _review_snapshot_hash(manifest)
+        if has_review and (manifest['files']['review.sqlite.gz'] != files['review.sqlite.gz']['sha256']
+                           or review_hash != files['review.sqlite.gz']['uncompressed_sha256']):
+            raise PipelineError('Tracking review differs from restored review')
+        revision, logical = hashlib.sha256(), hashlib.sha256()
+        with gzip.open(folder/'tracking.json.gz', 'rb') as archive:
+            for chunk in _tracking_bytes(db, revision):
+                if archive.read(len(chunk)) != chunk:
+                    raise PipelineError('Tracking bytes differ from restored tables')
+                logical.update(chunk)
+            if archive.read(1):
+                raise PipelineError('Trailing tracking data')
+        if (logical.hexdigest() != manifest.get('tracking_logical_sha256')
+                or revision.hexdigest() != manifest.get('tracking_hash')):
+            raise PipelineError('Tracking logical checksum or revision mismatch')
+        if (snapshot() != before or {p.name for p in folder.iterdir()} != expected | {'manifest.json'}
+                or any(_proof_member(p) != identity for p, identity in members.items())):
+            raise PipelineError('Restored files changed during verification')
+        return manifest
+    except (OSError, EOFError, zlib.error, sqlite3.DatabaseError, ValueError, KeyError, TypeError) as error:
+        raise PipelineError('Could not authenticate compact tracking recovery') from error
+    finally:
+        db.close()
+
+
+def verify_bundle(folder, *, current_review=None):
+    folder = Path(folder)
+    manifest = _authenticated_bundle(folder)
+    if 'tracking.json' in manifest['files']:
+        data = json.loads((folder/'tracking.json').read_text())['tables']
     else:
         import gzip
+        import zlib
         try:
-            with gzip.open(folder/'tracking.json.gz','rt',encoding='utf-8') as stream:data=json.load(stream)['tables']
-        except (OSError,EOFError,ValueError) as error:raise PipelineError('Administrative checkpoint content is corrupt') from error
+            with gzip.open(folder/'tracking.json.gz', 'rt', encoding='utf-8') as stream:
+                payload = json.load(stream)
+            if payload.get('schema_version') != dyads.SCHEMA_VERSION:
+                raise PipelineError('Administrative checkpoint schema mismatch')
+            data = payload['tables']
+        except (OSError, EOFError, ValueError, zlib.error, AttributeError, KeyError) as error:
+            raise PipelineError('Administrative checkpoint content is corrupt') from error
     if _saved_tracking_revision(data) != manifest['tracking_hash'] or set(data) not in (set(), set(TABLES)):
         raise PipelineError('登記備份內容不完整')
     review_hash = _review_snapshot_hash(manifest)

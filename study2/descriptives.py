@@ -193,21 +193,38 @@ def statistics(rows, role, groups=('all',), release_id='', section=None, *, sele
             raise ValueError('Variables are unavailable for this role or section')
         chosen = [var for var in chosen if var.key in requested]
     records = []
+    empty_values = None
+    unsupported_status = set()
+    unique_columns = rows.columns.is_unique
     mode = rows['report_mode'].iloc[0] if len(rows) else rows.attrs.get('mode', '')
     anchor = rows['grouping_anchor'].iloc[0] if len(rows) else ''
     for group in groups:
         grouped = group_rows(rows, group)
         for wave in ('T0', 'T1'):
             sample = grouped[grouped['wave'].eq(wave)]
+            empty_sample = sample.empty and unique_columns
+            if empty_sample and empty_values is None:
+                empty_values = pd.Series(dtype=object)
+                # Non-string extension dtypes still need the native missing-status
+                # fill. Categorical statuses can reject an undeclared category.
+                unsupported_status = {key for key, dtype in sample.dtypes.items()
+                                      if isinstance(key, str) and key.endswith('__status') and
+                                      not (dtype == object or isinstance(dtype, pd.StringDtype))}
             for var in chosen:
-                values, status = values_and_status(sample, var)
-                valid = values.dropna()
+                if empty_sample and var.key + '__status' not in unsupported_status:
+                    # This slice still emits every dictionary row, with zero
+                    # observations and no missing reasons to normalize.
+                    valid, outside_range_n, missing_detail = empty_values, 0, '{}'
+                else:
+                    values, status = values_and_status(sample, var)
+                    valid = values.dropna()
+                    outside_range_n = int(status.eq('outside_report_range').sum())
+                    missing_detail = json.dumps(dict(Counter(status[status.ne('valid')])), ensure_ascii=False, sort_keys=True)
                 base = dict(release_id=release_id, report_version=VERSION, dictionary_version=DICTIONARY_VERSION,
                     mode=mode, role=role, wave=wave, group=group, group_label=GROUPS[group], grouping_anchor=anchor,
                     variable_id=var.key, variable=var.label, section=var.section, kind=var.kind, unit=var.unit,
                     sample_n=len(sample), valid_n=len(valid), missing_n=len(sample)-len(valid),
-                    outside_range_n=int(status.eq('outside_report_range').sum()),
-                    missing_detail=json.dumps(dict(Counter(status[status.ne('valid')])), ensure_ascii=False, sort_keys=True),
+                    outside_range_n=outside_range_n, missing_detail=missing_detail,
                     note=var.note, mean=None, sd=None, minimum=None, maximum=None,
                     numerator=None, denominator=len(valid), proportion=None)
                 if var.kind == 'continuous':

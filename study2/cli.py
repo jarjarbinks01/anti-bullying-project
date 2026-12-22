@@ -125,7 +125,7 @@ def schedule(config_path: Path, install: bool):
     return {"schedule": str(path), "interval_seconds": 900, "installed": install}
 
 
-def main():
+def main(*, expected_config=None):
     parser = argparse.ArgumentParser(description="Study 2 auditable local prototype",
         epilog="Public entry also provides review-prepare, reviewed-publish, reviewed-session, "
                "reviewed-recover, controls-capture and --runtime-info. Use study2 COMMAND --help or docs/PORTABLE_WORKFLOW.md.")
@@ -237,6 +237,13 @@ def main():
             result = initialize(args.project, args.config, args.state, args.source_scope)
         else:
             cfg = load_config(args.config)
+            if expected_config is not None:
+                # The native parser loads the config again after selected-runtime checks.
+                if json.dumps(cfg, sort_keys=True, allow_nan=False) != json.dumps(
+                        expected_config, sort_keys=True, allow_nan=False):
+                    raise PipelineError('Selected weekly configuration changed before execution')
+                if args.command == 'run' and (args.force or not args.no_publish):
+                    raise PipelineError('Weekly calculation requires --no-publish and forbids --force')
             state = Path(cfg["state_dir"])
             if args.command == 'student-ac-export':
                 from .ac_export import export_student_ac

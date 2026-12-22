@@ -322,3 +322,166 @@ materialized. The focused synthetic memory benchmark describes only streaming
 tracking digests/comparisons, not whole-publication memory or live update timing.
 Installing or committing this optimization does not activate it, republish data,
 change current runtime bindings or deploy the dashboard.
+
+## Versioned recovery and combined reviewed publication
+
+The default retains the original fingerprint scheme. To enroll a future
+managed release, set `recovery_policy.provenance` to
+`study2_science_recovery_v2` in the reviewed lean runtime configuration. Finish
+any existing transition using its original implementation before changing the
+runtime or enabling the contract. Preserve the published release and verified
+checkpoint. Run a fresh managed calculation with `--no-publish` to create the
+first target under this contract. Existing pending or validated legacy runs
+keep their original scheme. Use their original reviewed runtime when they need
+recovery or publication.
+
+The run manifest and database store the scientific and full package revisions
+as of calculation. The scientific revision includes the installed package
+except the existing seven top-level presentation files and the exact
+`study2/recovery_verifier.py` leaf. Added regular files of supported code types
+are included, even in nested directories. Linked entries and unsupported asset
+types are refused. The verifier owns release-backup byte
+authentication, reconstruction and private SQLite integrity checks. Matching,
+scoring, storage, checkpoint proof and shared code remain in the scientific
+revision. Launchers and controls retain their native plan pins.
+
+To use a new verifier implementation for a versioned target, start a fresh
+selected process under the new reviewed runtime. Stage and independently review
+a fresh publication plan using `draft_review(components, cfg=selected_config)`.
+Its `runtime_contract` records the current package bytes. Include the old and
+target selected configuration files, which must resolve to the same complete
+effective configuration, and each registered release's
+`checksums.json` and `backup.sha256.json` in `input_pins`. When a backup has
+already been retired through the native procedure, also pin
+`backup.retention.json`. Keep every existing control, release, launcher and
+owner-scope requirement. The full runtime is checked again during native
+publication and journal validation. A verifier-only repair can retain the
+recorded scientific revision if the complete input fingerprint still matches.
+
+With an independently accepted bounded empty-consumer scope and an existing
+private, same-volume `completed-journal-history-v1` directory registered in the
+recovery inventory, use the selected launcher once.
+
+```sh
+python local_update_entry.py --activation "$SELECTOR" \
+  reviewed-publish-and-retire "$PLAN_PIN" "$ACCEPTANCE_PIN" "$OPERATOR"
+```
+
+The two pin files are the existing JSON descriptors with `path` and `sha256`
+fields for the independently reviewed plan and acceptance.
+
+The command publishes through the native transition, then retires that plan's
+completed TARGET journal under native locks. The two retirement tuple checks
+still authenticate current bytes. Identical, already-verified backup images
+share one operation's SQLite integrity results. The first verification still
+requires private reconstruction, and a different encoding may require another
+decompression. Independent operations start fresh, including after an error.
+
+If interrupted, inspect the native journal, current publication and exact
+archive before acting. A pending journal needs `reviewed-recover` under its
+reviewed runtime. A complete journal can be retired through existing native
+housekeeping after reviewing its outcome. If TARGET is current and its journal
+is already archived, continue with the required final checkpoint and real
+restore proof. The combined command refuses an existing journal or an already
+switched source release. Its success does not create or replace the final
+checkpoint. Separate publish, recovery and rollback procedures remain available.
+
+## Compact recovery archives
+
+The optional setting applies only to newly written archives. All four values
+below belong in the reviewed `recovery_policy` alongside the existing required
+assets, recovery inventory and protections.
+
+```json
+{
+  "mode": "lean",
+  "checkpoint_retention": "single_master",
+  "provenance": "study2_science_recovery_v2",
+  "compact_archives": true
+}
+```
+
+Omitting the boolean keeps the existing encoding. Use the enrollment and
+independent plan procedure above. No operator may change a validated legacy
+run's recorded contract. Keep the old reviewed runtime, selection, controls,
+ledger, fallback release and proven restore point until the full transition
+and a fresh restore proof have succeeded.
+
+- Allow space for the fresh plain release image and its temporary archive
+  together, and for a private decompressed image during verification. Verify
+  free space again before staging, publication, final proof and export.
+- The new run builds its publication baseline before compressing its closed
+  recovery image. Read via `backup_path` using the original logical checksum.
+  Refuse ambiguous tracking encodings. Read the exact file in the bundle's
+  manifest, preserving review references and permanent history.
+- Count linked immutable payloads once. On filesystems without hard links,
+  allow for a verified copy. A hard link shares corruption risk. Keep an
+  independent protected recovery destination when required.
+- Check for pending journals on interruption. Preserve the previous verified
+  checkpoint and investigate the failed operation before any retry. Completion
+  requires the native isolated restore proof. The option gives no permission
+  to prune a checkpoint, release, ledger or historical review.
+
+### Guarded weekly update
+
+Use this sequence only after a reviewed, selected installation with the
+compact policy above. Preserve the old release, journal, controls, ledger,
+historical runtime and verified rollback images. Verify the effective
+selection, operator permissions and capacity before binding any live input.
+Check tool and source hashes separately. The flag enforces storage policy
+and never grants authority for an operation.
+
+1. Use the selected entry with `--require-compact-archives --activation SELECTOR --runtime-info`.
+   Require successful exit, the expected runtime, `compact_archives: true`
+   and `recovery_provenance: study2_science_recovery_v2`. An unknown option
+   or failed check means stop before binding. Keep the flag before
+   `--activation` for the following weekly commands.
+2. Generate the manifest from the approved inputs and compare every hash.
+   Run once with `run --manifest FILE --no-publish`. Forced regeneration is
+   prohibited on this route. If an identical calculation is already
+   validated, check its run, checksums, image, pending status and approved
+   inputs before continuing the existing review. A duplicate stop never
+   selects a prior result automatically.
+3. Verify the saved validated release and restore proof. Keep independent
+   policy, workload and publication review. After authorization, use
+   `reviewed-publish-and-retire PLAN-PIN ACCEPTANCE-PIN OPERATOR` once.
+   A completed publication still requires the normal `checkpoint` step.
+   Use the established recovery procedure for an interrupted switch.
+   A pending checkpoint requires its original evidence and repair before
+   new work. Verify the journal outcome before retrying any action.
+4. Compare only new paths against the pre-update inventory. Require the
+   logical release checksum and a single retained `backup.sqlite.gz`. For
+   new bundles, verify the tracking revision and `tracking.json.gz` checksum,
+   companion review checksum and checkpoint pointer. When tracking is
+   identical, check that the archive shares disk blocks or record a verified
+   copy fallback. A checkpoint reuse must match its previous verified proof.
+   Changed state justifies new recovery material. Never prune by age.
+
+The unguarded interface supports historical recovery. It cannot enforce this
+policy for a caller that omits the flag. The source, workload and publication
+bindings stay mandatory on both paths.
+
+## Compact checkpoint restore verification
+
+The candidate applies to full restores and the private restore proof for
+compact single-master checkpoints. It keeps the physical inventory,
+decompression hashes, SQLite integrity and foreign-key checks, dependency
+relocation and pointer ordering. With a registry present, require the matching
+ledger. Read the restored main database in a read-only transaction. Generate
+the original ordered tracking bytes, compare the compressed archive's decoded
+stream through EOF, and check the logical checksum and table revision.
+The encoder batches data at about 256 KiB plus the largest row. SQLite can
+still allocate memory or temporary storage for sorting.
+
+The review snapshot can share the completed integrity check only when the
+restored database and both compressed references have matching hashes.
+Reject unexpected sidecars, aliases, inventory changes and inconsistent
+histories. Stop on failure. Keep the previous checkpoint and ledger intact.
+Never retry a failed compact comparison through a more permissive reader.
+
+Legacy restores and the comparison of prior administrative events still
+use the existing bundle reader. A prior master and a newer ledger can differ.
+These checks can still require substantial memory. Preserve complete rollback
+coverage and the original capacity gates. This change affects both program
+identities. Require independent revision review and fresh runtime admission
+before adoption. Historical run evidence stays bound to its original code.

@@ -111,3 +111,129 @@ Initial entries were recorded on 2026-11-07 UTC; later entries carry their own d
   [retention policy](../study2/lean_recovery.py),
   [administrative recovery](../study2/dyad_operator.py) and
   [recovery contract](PORTABLE_WORKFLOW.md#one-current-recovery-master).
+
+## D011 Emit empty descriptive slices without value preparation
+
+**Implemented** in candidate. Reviewed 2026-12-12. [Source](../study2/descriptives.py).
+
+Recorded on 2026-12-01 for an isolated source candidate. An empty wave or
+subgroup with unambiguous columns can emit the existing dictionary rows,
+zero counts, empty missing reasons and null estimates directly. The
+populated path retains its normalization and input order. This uses no
+cross-scope or cross-export cache. Export validation and the native
+paired-adult PHQ checks retain their existing boundaries.
+
+Static paired detail requests the summary table from native exploration.
+Its formal-slot and paired-result validations apply before the summary is
+accepted. Dedicated distribution and transition exports still request their
+complete tables.
+
+[Implementation](../study2/descriptives.py) and [focused regression](../tests/test_static_export.py).
+
+## D012 Version the recovery verifier and share checks across reviewed publication
+
+**Implemented** in candidate. Reviewed 2026-12-12. [Source](../study2/recovery_verifier.py).
+
+Recorded on 2026-12-01 for the isolated candidate. Backup authentication and
+integrity checking have their own implementation so a verifier-only repair can
+retain a versioned run's scientific identity. Fresh independent review still
+binds the full current runtime and publication tuple. This extends D009 by
+sharing successful verification between publication and retirement when both
+use the same authenticated backup bytes in a single operation. Legacy runs
+keep their original fingerprints and the final checkpoint keeps its restore
+proof. See the [portable workflow](PORTABLE_WORKFLOW.md#versioned-recovery-and-combined-reviewed-publication).
+
+## D013 Reuse typed hashes within one dashboard export
+
+**Implemented** in candidate. Reviewed 2026-12-12. [Source](../study2/manual_exclusion_export.py).
+
+The static and local draft exporters reuse native typed hashes only when a
+fresh, ordered UTF-8 JSON key matches the last successfully hashed content for
+the same aggregate. The export retains at most 256 MiB of keys and releases
+them on exit, including after failure. Unsupported values and oversized keys
+use the original typed hash. Normalization, validation, source and file checks
+keep their existing behavior. See [generation cost](STATIC_RESEARCHER_DASHBOARD.md#generation-cost).
+
+## D014 Stream dashboard typed hashes
+
+**Implemented** in candidate. Reviewed 2026-12-12. [Source](../study2/presentation/streaming_hash.py).
+
+The static and local draft exporters feed their existing typed hash format
+into SHA-256 in bounded scalar batches. Both hash paths share the same type,
+number, string, and object-order encoding rules. A cache miss and an export
+without a cache use the streaming path. The cache still retains exact JSON
+keys within its existing limit. Analytical hashes, payload bytes, release
+validation, and file integrity keep their existing behavior. See the
+[implementation](../study2/analysis_eligibility.py) and
+[generation cost](STATIC_RESEARCHER_DASHBOARD.md#generation-cost).
+
+## D015 Stream tracking and opt in to smaller recovery archives
+
+**Implemented** in candidate. Reviewed 2026-12-12. [Source](../study2/checkpoints.py).
+
+For a freshly enrolled v2 single-master release, operators may explicitly
+enable `recovery_policy.compact_archives`. Large retained release images and
+new tracking bundles then use the existing gzip reader contract. Compression
+level 5 trades some additional compressed bytes for lower checkpoint CPU time.
+The regular release checksum still authenticates the original SQLite bytes.
+A new checkpoint can share an immutable compressed tracking payload when
+both its complete logical bytes and tracking revision match the frozen main
+database. A detached capture independently encodes the current tracking rows.
+An older pointer cannot substitute for history in the previous master.
+
+Every mode streams tracking in the established table, column and row order.
+The restore proof and independent controls continue to apply. Shared paths
+count as a single copy for failure and capacity planning. Historical files
+are outside this optimization. See [archive operation](PORTABLE_WORKFLOW.md#compact-recovery-archives).
+
+## D016 Require compact storage on the selected weekly route
+
+**Implemented** in candidate. Reviewed 2026-12-12. [Source](../study2/entrypoint.py).
+
+The weekly operator opts into `--require-compact-archives` before
+`--activation`. Older entry points reject this option before opening a
+selector. The selected route requires the D015 policy, a managed selector,
+automatic pruning off, and a separate no-publish calculation. The reviewed
+switch and final restore proof remain independent gates. Legacy recovery
+commands remain available under their original contracts.
+
+A validated, unpublished calculation may already own its recovery image.
+A repeated non-forced compact calculation stops when its full native
+fingerprint already has a validated run. The operator checks that outcome
+and its controls. The stop grants no authority to reuse or publish a target.
+A changed review snapshot requires separate evidence. When the canonical
+tracking bytes and revision still match, the new bundle can reuse the
+verified immutable tracking gzip. Changed tracking must get a fresh archive.
+See [weekly operation](PORTABLE_WORKFLOW.md#guarded-weekly-update).
+
+## D017 Reuse grade selections and prepare browser values locally
+
+Repeated category rows use identical subsets. [Grade aggregation](../study2/static_grade.py)
+prepares validity and range masks per wave and metric, then selects once per
+grade. Each group owns its prepared columns. The selection expires with the
+grade. Pair eligibility and the shared statistical engine remain unchanged.
+
+The [static exporter](../study2/static_export.py) prepares fresh delivery
+objects using exact built-in types and the existing converter for other
+types. Keep validation and integrity computation independent of these
+shortcuts. The full and scientific code identities both change under the
+existing policy. Retain the old release's original code binding.
+
+## D018 Verify compact tracking against the restored database
+
+**Isolated candidate.** Extends [D015](#d015-stream-tracking-and-opt-in-to-smaller-recovery-archives)
+and [D016](#d016-require-compact-storage-on-the-selected-weekly-route).
+
+The proof already reconstructs the complete databases. Loading all tracking
+rows into Python again and expanding the same review database a second time
+increases peak resource use. For compact checkpoints compare each canonical
+chunk to the archived bytes produced from the same snapshot. Require exact
+archive and logical hashes, revision, review binding and end of stream.
+Retain the existing legacy and prior-history readers because those histories
+may legitimately differ. Release previous history rows once validation ends.
+
+The extra sequential read trades time for memory and stronger consistency
+checks. A mismatch stops promotion. The actual restore stays mandatory.
+See [restore verification](PORTABLE_WORKFLOW.md#compact-checkpoint-restore-verification),
+[checkpoint proof](../study2/checkpoints.py), [tracking verification](../study2/dyad_operator.py)
+and [fault tests](../tests/test_streamed_checkpoint.py).

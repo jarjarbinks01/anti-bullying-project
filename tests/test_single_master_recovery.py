@@ -419,3 +419,134 @@ def test_detached_missing_publication_baseline_refuses_without_repair(single, tm
             checkpoints.save_checkpoint(single, force=True, destination=target)
     assert not target.exists()
     assert not (release/'PUBLICATION_BASELINE.json').exists()
+
+
+def test_older_ledger_cannot_hide_lost_history_in_latest_master(single):
+    """An older restored ledger may predate an event in the last full proof."""
+    state = Path(single['state_dir'])
+    checkpoints.save_checkpoint(single, force=True)
+    older = ledger(single)
+    db = connect(state)
+    with db:
+        db.execute('INSERT INTO dyad_events VALUES (?,?,?,?,?,?,?)',
+                   ('checkpoint-only', 'now', 'example', None, 'researcher', 'accepted', '{}'))
+    checkpoints.save_checkpoint(single, force=True)
+    newer = pointer(single)
+    atomic_json(state/'DYAD_LEDGER.json', older)
+    with db:
+        db.execute("DELETE FROM dyad_events WHERE event_id='checkpoint-only'")
+    db.close()
+    with pytest.raises(PipelineError, match='行政歷史'):
+        checkpoints.save_checkpoint(single, force=True)
+    assert pointer(single) == newer and ledger(single) == older
+
+
+@pytest.fixture
+def compact(single):
+    from study2.lean_recovery import PROVENANCE_V2
+    single['recovery_policy'].update(compact_archives=True, provenance=PROVENANCE_V2)
+    return single
+
+
+@pytest.mark.parametrize('option', ['false', 1, {}, True])
+def test_unreviewed_compact_encoding_refused(single, option):
+    single['recovery_policy']['compact_archives'] = option
+    with pytest.raises(PipelineError, match='Compact archives'):
+        enabled(single)
+
+
+def test_compact_bundle_matches_canonical_and_proof_without_plain_temp(compact, tmp_path, monkeypatch):
+    import gzip
+    from study2.common import dumps
+    from study2.dyads import SCHEMA_VERSION
+    state = Path(compact['state_dir'])
+    db = connect(state)
+    with db:
+        db.execute('INSERT INTO dyad_events VALUES (?,?,?,?,?,?,?)',
+                   ('event', 'now', 'example', None, 'researcher', '測試', '{"text":"😀"}'))
+    expected = dumps(dict(schema_version=SCHEMA_VERSION, tables=dyad_operator.workspace_snapshot(db))).encode()
+    root = Path(dyad_operator.backup_tracking(db, compact))
+    db.close()
+    archive = root/'tracking.json.gz'
+    assert not (root/'tracking.json').exists() and gzip.decompress(archive.read_bytes()) == expected
+    original = checkpoints.atomic_json
+    def check(path, data):
+        assert path.name != 'tracking.json'
+        return original(path, data)
+    monkeypatch.setattr(checkpoints, 'atomic_json', check)
+    with patch.object(dyad_operator, 'tracking_archive', side_effect=AssertionError('recompressed')):
+        proof = Path(checkpoints.save_checkpoint(compact, force=True)['path'])
+    assert (proof/'recovered_tracking/tracking.json.gz').samefile(archive)
+    assert ledger(compact)['bundle']==str(proof/'recovered_tracking')
+    checkpoints.restore_checkpoint(proof, tmp_path/'fresh')
+    assert dyad_operator.verify_bundle(tmp_path/'fresh/recovered_tracking')[1] == dyad_operator.verify_bundle(root)[1]
+    with sqlite3.connect(tmp_path/'fresh/study2.sqlite') as restored:
+        assert restored.execute('SELECT count(*) FROM dyad_events').fetchone()[0]==1
+    (root/'tracking.json').write_bytes(expected)
+    with pytest.raises(PipelineError, match='one authenticated'):
+        dyad_operator.verify_bundle(root)
+
+
+def test_newer_records_are_never_shadowed_by_compressed_ledger(compact):
+    state = Path(compact['state_dir'])
+    db = connect(state)
+    before = Path(dyad_operator.backup_tracking(db, compact))
+    with db:
+        db.execute('INSERT INTO dyad_events VALUES (?,?,?,?,?,?,?)',
+                   ('added', 'now', 'example', None, 'researcher', 'accepted', '{}'))
+    db.close()
+    proof = Path(checkpoints.save_checkpoint(compact, force=True)['path'])
+    assert not (proof/'recovered_tracking/tracking.json.gz').samefile(before/'tracking.json.gz')
+    assert dyad_operator.verify_bundle(proof/'recovered_tracking')[1]['dyad_events'][0]['event_id']=='added'
+
+
+def test_copy_fallback_and_detached_proof_are_independent(compact, tmp_path):
+    state = Path(compact['state_dir'])
+    db = connect(state)
+    archive = Path(dyad_operator.backup_tracking(db, compact))/'tracking.json.gz'
+    db.close()
+    detached = tmp_path/'detached'
+    # Detached destination must be new and outside live state.
+    checkpoints.save_checkpoint(compact, force=True, destination=detached)
+    assert not (state/'CURRENT_CHECKPOINT.json').exists()
+    assert not (detached/'recovered_tracking/tracking.json.gz').samefile(archive)
+    with patch('os.link', side_effect=OSError('no hard links')):
+        proof = Path(checkpoints.save_checkpoint(compact, force=True)['path'])
+    saved = proof/'recovered_tracking/tracking.json.gz'
+    assert not saved.samefile(archive) and file_hash(saved)==file_hash(archive)
+
+
+def test_detached_tracking_independent_of_unchanged_master(compact, tmp_path):
+    state = Path(compact['state_dir'])
+    master = Path(checkpoints.save_checkpoint(compact, force=True)['path'])
+    before = (state/'CURRENT_CHECKPOINT.json').read_bytes()
+    detached = tmp_path/'independent'
+    checkpoints.save_checkpoint(compact, force=True, destination=detached)
+    original = master/'recovered_tracking/tracking.json.gz'
+    archive = detached/'recovered_tracking/tracking.json.gz'
+    assert not archive.samefile(original)
+    assert file_hash(archive) == file_hash(original)
+    assert (state/'CURRENT_CHECKPOINT.json').read_bytes() == before
+
+
+def test_compact_master_never_promotes_a_changed_archive(compact):
+    state = Path(compact['state_dir'])
+    checkpoints.save_checkpoint(compact, force=True)
+    db = connect(state)
+    with db:
+        db.execute('INSERT INTO dyad_events VALUES (?,?,?,?,?,?,?)',
+                   ('added', 'now', 'example', None, 'researcher', 'accepted', '{}'))
+    bundle = Path(dyad_operator.backup_tracking(db, compact))
+    db.close()
+    prior, old = ledger(compact), pointer(compact)
+    original = checkpoints._reuse_asset
+    def substitute(source, target):
+        if source == bundle/'tracking.json.gz':
+            target.write_bytes(b'wrong')
+        else:
+            original(source, target)
+    with patch.object(checkpoints, '_reuse_asset', side_effect=substitute):
+        with pytest.raises(PipelineError, match='Tracking archive differs'):
+            checkpoints.save_checkpoint(compact, force=True)
+    assert ledger(compact)==prior and pointer(compact)==old
+    dyad_operator.verify_bundle(bundle)

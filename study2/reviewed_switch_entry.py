@@ -5,6 +5,7 @@ process never adopts earlier owners or interprets unknown activity as empty.
 """
 import json
 from pathlib import Path
+import sqlite3
 import sys
 
 from . import coordinated_update as update
@@ -13,6 +14,44 @@ from .consumer_owner_fence import OwnedConsumerFence, ScopedEmptyFence, check_gu
 
 def emit(value):
     print(json.dumps(value), flush=True)
+
+
+def publish_and_retire(cfg, plan_pin, accepted, operator, *, fault=None):
+    from .common import PipelineError
+    from .journal_retirement import retire_if_complete
+    from .lean_recovery import provenance_format
+    from .owned_locks import exclusive
+    from .store import release_verification_cache
+
+    if not provenance_format(cfg):
+        raise PipelineError('Combined publication requires the versioned recovery contract')
+    plan = update._load_plan(cfg, plan_pin, accepted, operator)
+    check_guarded_runtime(plan)
+    state = Path(cfg['state_dir']).resolve()
+    owner = ScopedEmptyFence(cfg, plan)
+    with release_verification_cache(fresh=True), exclusive(state/'consumer-maintenance.lock'):
+        journal = state/update.JOURNAL
+        if journal.exists() or journal.is_symlink():
+            raise PipelineError('Existing transition journal requires native recovery or retirement before a new publication')
+        db = sqlite3.connect((state/'study2.sqlite').as_uri()+'?mode=ro', uri=True)
+        try:
+            publication = db.execute('SELECT release_id FROM publication WHERE singleton=1').fetchone()
+        finally:
+            db.close()
+        if publication != (plan['old_release_id'],):
+            raise PipelineError('Source publication is no longer current; inspect the saved outcome before retrying')
+        result = update.publish(cfg, plan_pin, accepted, operator=operator, owner_fence=owner, fault=fault)
+        if result.get('release_id') != plan['target_release_id']:
+            raise PipelineError('Publication result does not match reviewed target; inspect the saved outcome')
+        expected = {'plan_pin': plan_pin, 'acceptance_pin': accepted, 'operator': operator,
+                    'plan_revision': plan['revision']}
+        try:
+            retirement = retire_if_complete(cfg, expected_plan=expected)
+            if retirement is None:
+                raise PipelineError('Completed journal is missing')
+        except Exception as error:
+            raise PipelineError('Native publication completed; inspect journal retirement before continuing: ' + str(error)) from error
+    return {'publication': result, 'retirement': retirement, 'final_checkpoint_required': True}
 
 
 def run(cfg, args):
@@ -29,9 +68,11 @@ def run(cfg, args):
             'acceptance_pin':json.loads(Path(args[2]).read_text())}
         owner=ScopedEmptyFence(cfg,plan,recovery=recovery)
         emit(update.recover(cfg,owner_fence=owner));return
-    if len(args)!=4 or args[0] not in {'reviewed-publish','reviewed-session'}:
-        raise SystemExit('reviewed-publish or reviewed-session requires plan-pin file, acceptance-pin file and operator; reviewed-recover takes no arguments')
+    if len(args)!=4 or args[0] not in {'reviewed-publish','reviewed-session','reviewed-publish-and-retire'}:
+        raise SystemExit('reviewed-publish, reviewed-publish-and-retire or reviewed-session requires plan-pin file, acceptance-pin file and operator')
     plan_pin=json.loads(Path(args[1]).read_text());accepted=json.loads(Path(args[2]).read_text());operator=args[3]
+    if args[0]=='reviewed-publish-and-retire':
+        emit(publish_and_retire(cfg, plan_pin, accepted, operator));return
     plan=update._load_plan(cfg,plan_pin,accepted,operator)
     check_guarded_runtime(plan)
     journal=Path(cfg['state_dir'])/update.JOURNAL
