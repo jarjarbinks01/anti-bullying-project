@@ -237,6 +237,8 @@ class Transition:
         self.main_db = None
         self.consumer_owner = None
         self.consumer_permit = None
+        self.release_pins = ({pin['path']: pin['sha256'] for pin in plan['input_pins']}
+                             if 'runtime_contract' in plan else None)
         from .flag_binding import _control
         selected = _control(cfg)
         need(selected is not None, 'managed_update_required')
@@ -282,6 +284,9 @@ class Transition:
     def validate_inputs(self, *, check_tracking=True):
         from . import flag_binding as binding, group_cleaning_operator as group, runner
         self.assert_locks()
+        _require_runtime_contract(self.cfg, self.plan)
+        if self.release_pins is not None:
+            _require_reviewed_config(self.cfg, self.plan, self.release_pins)
         need(self.revisions() == self.plan['revisions'], 'review_or_control_revision_changed')
         if check_tracking:
             expected = self.plan['old_tracking_revision']
@@ -299,7 +304,7 @@ class Transition:
         with sqlite3.connect((self.state/'study2.sqlite').as_uri()+'?mode=ro', uri=True) as db:
             db.row_factory = sqlite3.Row
             for release in (self.plan['old_release_id'], self.plan['target_release_id']):
-                runner.verify_release(db, release)
+                runner.verify_release(db, release, reviewed_inputs=self.release_pins)
         active = group._load_generation(self.policy_path.parent, self.plan['target_policy'])
         receipt = active['receipt']
         subject = sha({'bundle_revision':receipt['bundle_revision'],
@@ -392,11 +397,33 @@ def _require_control_binding(cfg, plan):
             need(expected.name == 'CURRENT.json', 'reviewed_policy_pointer_required')
 
 
+def _require_runtime_contract(cfg, plan):
+    from .lean_recovery import code_identity, provenance_format
+    if provenance_format(cfg):
+        need(plan.get('runtime_contract') == code_identity(), 'independent_runtime_readmission_required')
+    else:
+        need('runtime_contract' not in plan, 'versioned_runtime_configuration_required')
+
+
+def _require_reviewed_config(cfg, plan, pins):
+    from .lean_recovery import normalize_config
+    from .group_cleaning_operator import _read_file
+    effective = json.dumps(cfg, sort_keys=True, allow_nan=False)
+    for side in ('old', 'target'):
+        selected = plan[side+'_selection'].get('config')
+        need(isinstance(selected, str) and selected in pins, 'reviewed_runtime_configuration_pin_required')
+        _, data = _read_file({'path': selected, 'sha256': pins[selected]})
+        reviewed = normalize_config(json.loads(data))
+        need(json.dumps(reviewed, sort_keys=True, allow_nan=False) == effective,
+             'reviewed_effective_configuration_changed')
+
+
 def _load_plan(cfg, plan_pin, acceptance_pin, operator):
     plan = _trusted_pin(cfg, plan_pin)
     need(plan.get('format') == 'study2_coordinated_publication_plan_v1' and
          plan.get('revision') == sha({k:v for k,v in plan.items() if k != 'revision'}), 'transition_plan_revision')
     _acceptance(cfg, acceptance_pin, kind='publication_tuple', subject=plan['revision'], operator=operator)
+    _require_runtime_contract(cfg, plan)
     _, _, _ = _options(cfg)
     need(plan['old_release_id'] != plan['target_release_id'] and
          plan['gate_selection'] == {**plan['old_selection'], 'coordinated_update_gate': True} and
@@ -404,11 +431,14 @@ def _load_plan(cfg, plan_pin, acceptance_pin, operator):
          'transition_selection_contract_invalid')
     # Selected launchers must implement the gate; pin both entry files in input_pins.
     pins = {p['path']:p['sha256'] for p in plan['input_pins']}
+    if 'runtime_contract' in plan:
+        _require_reviewed_config(cfg, plan, pins)
     for side in ('old', 'target'):
-        entry = plan[side+'_selection']['entry']
+        selection = plan[side+'_selection']
+        entry = selection['entry']
         need(entry in pins and file_hash(entry) == pins[entry] == file_hash(Path(__file__).parent.parent/'local_update_entry.py'),
              'selected_entry_has_no_verified_gate')
-        environment = plan[side+'_selection']['environment']
+        environment = selection['environment']
         need(environment.get('STUDY2_CURRENT_REVIEW_WORKLOAD') == plan[side+'_workload']['workload_path'] and
              environment.get('STUDY2_MANUAL_EXCLUSION_MANIFEST') == plan[side+'_manifest'] and
              Path(environment.get('STUDY2_REVIEW_STATE_DIR', '')).resolve() == Path(cfg['state_dir']).resolve(),

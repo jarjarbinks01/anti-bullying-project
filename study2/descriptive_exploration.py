@@ -115,7 +115,11 @@ def _validate_pairs(rows):
     return first, last
 
 
-def explore(rows, role, groups=('all',), release_id='', *, paired=False, selected_variables=None, metadata=None):
+def explore(rows, role, groups=('all',), release_id='', *, paired=False, selected_variables=None, metadata=None,
+            pair_summary_only=False):
+    """Use the same paired validation and summaries for the summary-only export path."""
+    if pair_summary_only and not paired:
+        raise PipelineError('Pair summaries require a formal longitudinal cohort')
     mode = mode_of(rows)
     if not rows.empty and (rows['report_mode'].nunique()!=1 or rows['grouping_anchor'].nunique()!=1):
         raise PipelineError('Exploration cannot mix sample modes or grouping anchors')
@@ -151,35 +155,37 @@ def explore(rows, role, groups=('all',), release_id='', *, paired=False, selecte
             prepared[group,var.key] = (av,bv,sa,sb,len(waves[0]),len(waves[1]),a,b)
     for var in chosen:
         numeric = var.kind == 'continuous'
-        value_series = [v for g in groups for v in prepared[g,var.key][:2]]
-        edges = shared_bins(value_series) if numeric else np.array([])
-        delta_edges = shared_bins([prepared[g,var.key][1]-prepared[g,var.key][0] for g in groups]) if numeric and paired else np.array([])
+        if numeric and not pair_summary_only:
+            edges = shared_bins([v for g in groups for v in prepared[g,var.key][:2]])
+            if paired:
+                delta_edges = shared_bins([prepared[g,var.key][1]-prepared[g,var.key][0] for g in groups])
         for group in groups:
             a,b,sa,sb,n0,n1,original_a,original_b = prepared[group,var.key]
             anchor = rows['grouping_anchor'].iloc[0] if len(rows) else settings.get('grouping_anchor','既定基線')
             base = dict(release_id=release_id, exploration_version=VERSION, mode=mode, role=role,
                         group=group, group_label=GROUPS[group], variable_id=var.key, variable=var.label,
                         unit=var.unit, kind=var.kind, basis=basis, grouping_anchor=anchor, filters_json=filters_json)
-            for wave,values,status,n in [('T0',a,sa,n0),('T1',b,sb,n1)]:
-                missing = status[status.ne('valid')].value_counts().to_dict()
-                if paired:
-                    other_missing=int(status.eq('valid').sum())-len(values)
-                    if other_missing:
-                        missing['other_wave_missing_or_invalid']=other_missing
-                wb = {**base, 'wave':wave, 'sample_n':n, 'missing_n': n-len(values),
-                      'wave_invalid_n':int(status.ne('valid').sum()), 'outside_range_n':int(status.eq('outside_report_range').sum()),
-                      'missing_detail':json.dumps(missing,ensure_ascii=False,sort_keys=True)}
-                if numeric:
-                    bounds = scale_display(var)['bounds']
-                    unexpected = int((~values.between(*bounds)).sum()) if bounds else 0
-                    output['distribution_summary'].append({**wb, **numeric_summary(values), 'unexpected_display_range_n':unexpected})
-                    output['histograms'] += _histogram(values, edges, wb)
-                else:
-                    cats = [('0','不符合門檻'),('1','符合門檻')] if var.kind=='binary' else var.categories
-                    for code,label in cats:
-                        count = int(values.eq(int(code) if var.kind=='binary' else code).sum()) if var.kind!='multi' else int(values.map(lambda v:code in str(v).split(';')).sum())
-                        output['categories'].append({**wb,'category_code':code,'category':label,'count':count,
-                            'denominator':len(values),'proportion':count/len(values) if len(values) else None})
+            if not pair_summary_only:
+                for wave,values,status,n in [('T0',a,sa,n0),('T1',b,sb,n1)]:
+                    missing = status[status.ne('valid')].value_counts().to_dict()
+                    if paired:
+                        other_missing=int(status.eq('valid').sum())-len(values)
+                        if other_missing:
+                            missing['other_wave_missing_or_invalid']=other_missing
+                    wb = {**base, 'wave':wave, 'sample_n':n, 'missing_n': n-len(values),
+                          'wave_invalid_n':int(status.ne('valid').sum()), 'outside_range_n':int(status.eq('outside_report_range').sum()),
+                          'missing_detail':json.dumps(missing,ensure_ascii=False,sort_keys=True)}
+                    if numeric:
+                        bounds = scale_display(var)['bounds']
+                        unexpected = int((~values.between(*bounds)).sum()) if bounds else 0
+                        output['distribution_summary'].append({**wb, **numeric_summary(values), 'unexpected_display_range_n':unexpected})
+                        output['histograms'] += _histogram(values, edges, wb)
+                    else:
+                        cats = [('0','不符合門檻'),('1','符合門檻')] if var.kind=='binary' else var.categories
+                        for code,label in cats:
+                            count = int(values.eq(int(code) if var.kind=='binary' else code).sum()) if var.kind!='multi' else int(values.map(lambda v:code in str(v).split(';')).sum())
+                            output['categories'].append({**wb,'category_code':code,'category':label,'count':count,
+                                'denominator':len(values),'proportion':count/len(values) if len(values) else None})
             if not paired:
                 continue
             valid0,valid1 = original_a.notna(),original_b.notna()
@@ -192,17 +198,21 @@ def explore(rows, role, groups=('all',), release_id='', *, paired=False, selecte
                 pair.update(t0_mean=a.mean() if len(a) else None,t1_mean=b.mean() if len(b) else None,
                             mean_change=delta.mean() if len(delta) else None,sd_change=delta.std(ddof=1) if len(delta)>1 else None,
                             up_n=int((delta>1e-9).sum()),same_n=int((delta.abs()<=1e-9).sum()),down_n=int((delta < -1e-9).sum()))
-                output['distribution_summary'].append({**base,'wave':'delta','sample_n':n0,'missing_n':n0-len(delta),
-                    'missing_detail':json.dumps({'not_both_valid':n0-len(delta)}),**numeric_summary(delta)})
-                output['histograms'] += _histogram(delta,delta_edges,{**base,'wave':'delta'})
+                if not pair_summary_only:
+                    output['distribution_summary'].append({**base,'wave':'delta','sample_n':n0,'missing_n':n0-len(delta),
+                        'missing_detail':json.dumps({'not_both_valid':n0-len(delta)}),**numeric_summary(delta)})
+                    output['histograms'] += _histogram(delta,delta_edges,{**base,'wave':'delta'})
+                elif not np.isfinite(delta.dropna()).all():
+                    raise PipelineError('Exploration received nonfinite valid values')
             elif var.kind == 'binary':
                 n=len(a);t0=int(a.eq(1).sum());t1=int(b.eq(1).sum())
                 pair.update(t0_n=t0,t1_n=t1,t0_proportion=t0/n if n else None,t1_proportion=t1/n if n else None,
                             change_percentage_points=100*(t1-t0)/n if n else None)
-                for x,y,title in [(0,0,'兩輪均不符合'),(1,0,'只 T0 符合'),(0,1,'只 T1 符合'),(1,1,'兩輪均符合')]:
-                    count=int((a.eq(x)&b.eq(y)).sum())
-                    output['pair_transitions'].append({**base,'t0_value':x,'t1_value':y,'transition':title,
-                        'count':count,'denominator':n,'proportion':count/n if n else None})
+                if not pair_summary_only:
+                    for x,y,title in [(0,0,'兩輪均不符合'),(1,0,'只 T0 符合'),(0,1,'只 T1 符合'),(1,1,'兩輪均符合')]:
+                        count=int((a.eq(x)&b.eq(y)).sum())
+                        output['pair_transitions'].append({**base,'t0_value':x,'t1_value':y,'transition':title,
+                            'count':count,'denominator':n,'proportion':count/n if n else None})
             output['pair_summary'].append(pair)
     result = {key:(pd.DataFrame(records) if records else pd.DataFrame(columns=EMPTY_COLUMNS+TABLE_COLUMNS[key]))
               for key,records in output.items()}

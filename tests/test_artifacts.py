@@ -34,3 +34,21 @@ def test_old_export_compression_verifies_content_before_removing_original(tmp_pa
     p.write_text('changed')
     with pytest.raises(PipelineError):compress_existing(p,expected)
     assert p.exists()
+
+
+def test_failed_archive_fsync_preserves_original(tmp_path, monkeypatch):
+    import errno
+    from study2 import artifacts
+
+    def full(_):
+        raise OSError(errno.ENOSPC, 'simulated full disk')
+
+    original = tmp_path/'backup.sqlite'
+    original.write_bytes(b'invented')
+    with monkeypatch.context() as m:
+        m.setattr(artifacts.os, 'fsync', full)
+        with pytest.raises(OSError) as exc:
+            compress_existing(original, file_hash(original), level=5)
+    assert exc.value.errno == errno.ENOSPC
+    assert original.read_bytes() == b'invented'
+    assert list(tmp_path.iterdir()) == [original]

@@ -221,3 +221,23 @@ def test_real_export_has_grade_only_in_researcher_minimum_zero(tmp_path,monkeypa
         validate_grade(snapshot)
         assert all(v['grade']['status']=='available' for v in snapshot['views'])
         assert 'toy-record-' not in json.dumps([v['grade'] for v in snapshot['views']])
+
+
+def test_grade_join_skips_unrelated_wide_columns_preserves_order_and_ambiguity(monkeypatch):
+    frame = pd.DataFrame(dict(child_id=['a', 'b', 'a', 'a'], wave=['T1', 'T0', 'T0', 'T0'],
+                              grade=[1, 3, 4, 5], school_stage=['secondary']+['primary']*3,
+                              school_stage_status=['valid']*4, unrelated_score=[1., 3., 2., 4.]),
+                         index=[7, 2, 7, 1])
+    frame.attrs['mode'] = 'abcd'
+    original = pd.DataFrame.to_dict
+
+    def narrow(table, *args, **kwargs):
+        assert 'unrelated_score' not in table
+        return original(table, *args, **kwargs)
+
+    with monkeypatch.context() as isolated:
+        isolated.setattr(pd.DataFrame, 'to_dict', narrow)
+        out, anchor = attach_grade(frame, None, None, 'abcd', 'student')
+    assert anchor == 'student_wave' and out.attrs == frame.attrs
+    assert list(out._grade) == ['S1', 'P3', 'Unknown', 'Unknown']
+    pd.testing.assert_frame_equal(out.drop(columns='_grade'), frame)

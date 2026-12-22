@@ -118,7 +118,21 @@ def logical_hash(path):
     return h.hexdigest()
 
 
-def compress_existing(path,expected_hash,root=None):
+def write_gzip(chunks, destination, *, level=9):
+    """Create a private archive from a byte stream, hashing the logical bytes."""
+    h = hashlib.sha256()
+    with destination.open('xb') as output:
+        destination.chmod(0o600)
+        with gzip.GzipFile(filename='', mode='wb', fileobj=output, mtime=0, compresslevel=level) as zipped:
+            for chunk in chunks:
+                h.update(chunk)
+                zipped.write(chunk)
+        output.flush()
+        os.fsync(output.fileno())
+    return h.hexdigest()
+
+
+def compress_existing(path,expected_hash,root=None,*,level=9):
     path=Path(path);archive=path.with_name(path.name+'.gz')
     if archive.exists():
         h=hashlib.sha256()
@@ -129,18 +143,21 @@ def compress_existing(path,expected_hash,root=None):
         if root:freeze_file(archive,archive,root)
         path.unlink(missing_ok=True)
         return archive
-    partial=archive.with_name(archive.name+'.partial');h=hashlib.sha256()
+    partial=archive.with_name(archive.name+'.partial')
     try:
-        with path.open('rb') as source,partial.open('xb') as target:
-            partial.chmod(0o600)
-            with gzip.GzipFile(filename='',mode='wb',fileobj=target,mtime=0) as zipped:
-                for chunk in iter(lambda:source.read(1024*1024),b''):h.update(chunk);zipped.write(chunk)
-        if h.hexdigest()!=expected_hash:raise PipelineError('Original audit artifact checksum mismatch')
+        with path.open('rb') as source:
+            logical = write_gzip(iter(lambda:source.read(1024*1024),b''), partial, level=level)
+        if logical!=expected_hash:raise PipelineError('Original audit artifact checksum mismatch')
         os.replace(partial,archive)
         restored=hashlib.sha256()
         with gzip.open(archive,'rb') as source:
             for chunk in iter(lambda:source.read(1024*1024),b''):restored.update(chunk)
         if restored.hexdigest()!=expected_hash:raise PipelineError('Compressed audit artifact differs from original')
+        parent = os.open(archive.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(parent)
+        finally:
+            os.close(parent)
         if root:freeze_file(archive,archive,root)
         path.unlink();return archive
     finally:partial.unlink(missing_ok=True)

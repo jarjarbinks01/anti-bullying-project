@@ -11,6 +11,7 @@ import base64
 import gzip
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -24,6 +25,7 @@ import numpy as np
 from .common import PipelineError, digest, file_hash, load_config, plain, utcnow
 from .dashboard_views import (SAMPLE_NAMES, SOURCE_NAMES, STAGE_PURPOSES,
                               sample_reconciliation, source_wave_counts, stage_overview)
+from .manual_exclusion_export import aggregate_sha, export_typed_hashes
 from .presentation.descriptive_spec import DICTIONARY_VERSION, GROUPS, MODES, VERSION, dictionary_rows, variables
 from .presentation.descriptives import (cohort, filter_cohort, independent_cohort, paired_changes,
                            statistics, wave_counts)
@@ -351,7 +353,8 @@ def pair_details(rows, role, groups=tuple(GROUPS), *, changes=None):
     # the now-empty exploration cohort to fill in its new detail columns.
     permitted = {v.key for v in comparison_variables(mode_of(rows), role, rows)}
     chosen = [key for key in result['variable_id'].unique() if key in rows.columns and key in permitted]
-    summary = explore(rows, role, tuple(groups), paired=True, selected_variables=chosen)['pair_summary']
+    summary = explore(rows, role, tuple(groups), paired=True, selected_variables=chosen,
+                      pair_summary_only=True)['pair_summary']
     lookup = summary.set_index(['group', 'variable_id'])
     for index, item in result.iterrows():
         key = (item['group'], item['variable_id'])
@@ -824,6 +827,22 @@ def _lazy_index(html, boot_script):
             .replace(required[1], '').replace(required[2], ''))
 
 
+def _delivery_values(value):
+    """Normalize fresh browser payloads. Delegate special types to the shared converter."""
+    kind = type(value)
+    if value is None or kind is bool or kind is int:
+        return value
+    if kind is str:
+        return None if value in ('NaT', '<NA>') else value
+    if kind is float:
+        return value if math.isfinite(value) else None
+    if kind is list or kind is tuple:
+        return [_delivery_values(item) for item in value]
+    if kind is dict:
+        return {str(key): _delivery_values(item) for key, item in value.items()}
+    return plain(value)
+
+
 def write_site(snapshot, destination, *, scope_export=None, manual_exclusion=None,
                verify_inputs=None, input_inventory=None, period_assets=None, semester_assets=None, controls_request=None):
     if controls_request is not None:
@@ -831,13 +850,12 @@ def write_site(snapshot, destination, *, scope_export=None, manual_exclusion=Non
         controls=capture(controls_request,snapshot['release_id'],snapshot.get('release_context'))
         snapshot={**snapshot,'controls_status':controls}
         if manual_exclusion is not None:
-            from .presentation.analysis_eligibility import sha
             manual_exclusion={**manual_exclusion,'off':{**manual_exclusion['off'],
-                'snapshot_revision':sha(plain(pack_snapshot(snapshot)))}}
+                'snapshot_revision':aggregate_sha('off_snapshot', plain(pack_snapshot(snapshot)))}}
             if manual_exclusion.get('on') is not None:
                 manual_exclusion['on']={**manual_exclusion['on'],'snapshot':{
                     **manual_exclusion['on']['snapshot'],'controls_status':controls}}
-                manual_exclusion['on_revision']=sha(manual_exclusion['on'])
+                manual_exclusion['on_revision']=aggregate_sha('on_bundle', manual_exclusion['on'])
         previous_verify=verify_inputs
         def verify_controls():
             if previous_verify:previous_verify()
@@ -873,6 +891,8 @@ def write_site(snapshot, destination, *, scope_export=None, manual_exclusion=Non
         if ('period_semester_selection' in snapshot and manual_exclusion['status'] == 'available' and
                 snapshot['period_semester_selection']['active_on_revision'] != manual_exclusion['revision']):
             raise PipelineError('Semester catalog and manual exclusion revisions differ.')
+    from .manual_exclusion_export import discard_export_hashes
+    discard_export_hashes()
     destination = Path(destination).absolute()
     if destination.is_symlink():
         raise PipelineError('匯出位置不可是捷徑。')
@@ -892,13 +912,13 @@ def write_site(snapshot, destination, *, scope_export=None, manual_exclusion=Non
     try:
         html = HTML if 'src="manual-exclusion.js"' in HTML else HTML.replace(
             '<script defer src="app.js">', '<script defer src="manual-exclusion.js"></script><script defer src="app.js">')
-        packed_snapshot = plain(pack_snapshot(snapshot))
+        packed_snapshot = _delivery_values(pack_snapshot(snapshot))
         contents = {**ACCESS_FILES, **period_assets, **semester_assets, 'index.html': html, 'app.js': APP_JS, 'styles.css': STYLES,
                     'snapshot.js': 'window.STUDY2_SNAPSHOT=' + json.dumps(packed_snapshot, ensure_ascii=False, separators=(',', ':'), allow_nan=False).replace('<', '\\u003c') + ';\n',
-                    'scope-index.js': 'window.STUDY2_SCOPE_EXPORT=' + json.dumps(plain(scope_export), ensure_ascii=False, separators=(',', ':'), allow_nan=False).replace('<', '\\u003c') + ';\n',
+                    'scope-index.js': 'window.STUDY2_SCOPE_EXPORT=' + json.dumps(_delivery_values(scope_export), ensure_ascii=False, separators=(',', ':'), allow_nan=False).replace('<', '\\u003c') + ';\n',
                     'scope-engine.js': SCOPE_JS, 'quality-ui.js': QUALITY_JS,
                     'manual-exclusion.js': JS_HASH + '\nwindow.STUDY2_MANUAL_EXCLUSION=' + json.dumps(
-                        plain(manual_exclusion), ensure_ascii=False, separators=(',', ':'),
+                        _delivery_values(manual_exclusion), ensure_ascii=False, separators=(',', ':'),
                         allow_nan=False).replace('<', '\\u003c') + ';\n',
                     'bootstrap-on.js': 'window.STUDY2_LAZY_BOOTSTRAP=null;\n',
                     '.vercelignore': '*\n' + ''.join('!' + name + '\n' for name in sorted(
@@ -922,7 +942,7 @@ def write_site(snapshot, destination, *, scope_export=None, manual_exclusion=Non
             boot = _lazy_bootstrap(packed_snapshot, scope_export, manual_exclusion, script_pins)
         if boot is not None:
             contents['bootstrap-on.js'] = 'window.STUDY2_LAZY_BOOTSTRAP=' + json.dumps(
-                plain(boot), ensure_ascii=False, separators=(',', ':'), allow_nan=False).replace('<', '\\u003c') + ';\n'
+                _delivery_values(boot), ensure_ascii=False, separators=(',', ':'), allow_nan=False).replace('<', '\\u003c') + ';\n'
             contents['index.html'] = _lazy_index(html, contents['bootstrap-on.js'])
         for name, content in contents.items():
             (stage / name).parent.mkdir(parents=True, exist_ok=True)
@@ -1004,6 +1024,7 @@ from .flag_binding import guarded_consumer
 
 
 @guarded_consumer(historical_read=True)
+@export_typed_hashes()
 def export_static(cfg, destination, minimum=0, progress=None, *, school_binding=None, manual_manifest=None,
                   release_context=None, default_eligibility='off', project_selected_bd=False, controls_request=None):
     if release_context is not None and release_context.get('format') == 'study2_candidate_release_context_v1':
@@ -1162,13 +1183,12 @@ def export_static(cfg, destination, minimum=0, progress=None, *, school_binding=
         if manual_export is not None:
             # Add the same validated lazy index to both immutable snapshots.
             # Only an already valid ON bundle can authorize an ON period cube.
-            from .presentation.analysis_eligibility import sha
             from .manual_exclusion_export import validate_manual_export
-            manual_export['off']['snapshot_revision'] = sha(plain(pack_snapshot(snapshot)))
+            manual_export['off']['snapshot_revision'] = aggregate_sha('off_snapshot', plain(pack_snapshot(snapshot)))
             if accepted_on:
                 manual_export['on']['snapshot']['period_selection'] = plain(period_catalog)
                 manual_export['on']['snapshot']['period_semester_selection'] = plain(semester_catalog)
-                manual_export['on_revision'] = sha(manual_export['on'])
+                manual_export['on_revision'] = aggregate_sha('on_bundle', manual_export['on'])
             validate_manual_export(manual_export, snapshot, scope)
         verify()
         return write_site(snapshot, destination, scope_export=scope,

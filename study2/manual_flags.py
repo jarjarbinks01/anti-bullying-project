@@ -175,8 +175,8 @@ def load_inventory(*, inventory_path=None, release_folder=None):
         root = Path(release_folder).expanduser().absolute()
         summary, summary_pin = _read_pinned(root / 'summary.json')
         compressed, records_pin = _read_pinned(root / 'records.jsonl.gz')
-        rows = [json.loads(line) for line in gzip.decompress(compressed).decode('utf-8').splitlines()
-                if line.strip()]
+        rows = [json.loads(line) for line in gzip.decompress(compressed).decode('utf-8').split('\n')
+                if line.strip(' \t\r')]
         release_id = json.loads(summary)['release_id']
         # Both files must still be the pinned files at the end of this read.
         _need(_read_pinned(root / 'summary.json')[1] == summary_pin and

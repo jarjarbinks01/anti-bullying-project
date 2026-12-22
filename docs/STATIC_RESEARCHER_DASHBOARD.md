@@ -30,18 +30,47 @@ The complete application contains index.html, app.js, styles.css, snapshot.js, s
 
 ## Generation cost
 
+The static and local draft exporters reuse successfully computed typed hashes
+for the same OFF snapshot, OFF scope export, or ON bundle within one export.
+Each lookup rebuilds an ordered UTF-8 key from the current payload. Changed
+payloads are hashed again, including after period or control metadata is
+attached. Normalization, schema and binding checks, input rechecks, and the
+file and browser script integrity checks still run.
+
+The dashboard hash feeds the original typed encoding into SHA-256 in batches
+of up to 256 short scalar values. Nested objects and arrays stream in canonical
+order, and long strings use individual chunks. The exporter still materializes
+its payloads and stores exact JSON cache keys under its existing limit.
+
 Monthly trend export requests only its seven displayed metrics from the native
 statistics function. Its optional `selected_variables` argument preserves
 dictionary order, denominators, missing-value rules and numerical calculations;
 empty or unsupported selections are rejected. The default full report remains
 unchanged.
 
-Grade aggregation normalizes a wave/metric only when the first populated grade
-in that group consumes it, then reuses that same series within the group. Empty
-cells retain their explicit zero counts and null vectors. Formal pair and
-baseline-grade checks still run before partitioning, and parent PHQ eligibility
-still comes from the original whole scope. Nothing is cached across exports or
-data revisions, and these changes do not authorize a research rerun or deployment.
+Grade aggregation normalizes each wave and metric on first use in a populated
+grade. Built-in numeric and ordinary string columns use positional masks when
+indices match. This preserves duplicate labels and original row order.
+Extension columns and unfamiliar layouts retain pandas selection. Category
+rows share a single selection within the grade. Empty cells retain zero
+counts and null vectors. Formal pair and baseline-grade checks precede
+partitioning. Parent PHQ eligibility still comes from the whole scope.
+
+Final browser delivery prepares ordinary scalars, lists, tuples and dictionaries
+directly. It preserves missing-value markers, numeric precision, key order
+and escaping. Dates, NumPy scalars and other special values use the shared
+converter. The encoder, content digests, input rechecks and integrity
+checks retain their original behavior. Neither optimization carries values
+between exclusion modes or export calls.
+
+Empty wave and subgroup slices with unambiguous columns emit every statistic
+row in dictionary order, with zero counts, empty missing reasons and the
+existing null estimates. Ambiguous columns and unsupported status dtypes
+still pass through the native preparation path.
+
+Static paired detail requests the native pair summary alone. It retains the
+formal-slot, missingness and adult-continuity checks. Distribution, histogram
+and transition callers continue to request their complete tables.
 
 ## Release gates
 
@@ -464,3 +493,16 @@ manifest also carries the aggregate context. IDs, contacts, paths, workbooks,
 decision/correction rows, ledgers, configuration and credentials stay local.
 Preserve the complete protected export and authentication assets for the
 deployment owner's separate checks.
+
+### Weekly export memory and grade lookups
+
+The grade overlay reads only the join keys and three classification fields.
+It preserves wave or baseline anchoring, returns Unknown for ambiguous keys,
+and reuses masks only inside one group and grade. The ON build constructs
+its own views after copying metadata. Late draft controls are applied before
+taking the final pair of revisions. The exporter releases typed cache keys
+after final aggregate validation and before constructing delivery scripts.
+Both input rechecks, the privacy checks and integrity pins remain required.
+A small parity fixture does not establish full-scale performance. Measure the
+next real export with its actual membership, both eligibility settings and
+the complete set of displayed groups.

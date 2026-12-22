@@ -1,6 +1,6 @@
 # Project state
 
-Updated: 2026-11-10 UTC. This page describes development status, not live research data. Check the working branch and linked sources before acting.
+Updated 2026-12-22 HKT. This page describes development status, not live research data. Check the working branch and linked sources before acting.
 
 ## Purpose and boundaries
 
@@ -12,18 +12,33 @@ Study 2 links responses about the same child, selects T0/T1 observations, preser
 
 The [decision log](DECISIONS.md) explains consequential choices. Current method definitions remain in [matching rules](MATCHING_RULES.md), [data model](DATA_MODEL.md) and [descriptive analysis](DESCRIPTIVE_ANALYSIS.md). Do not duplicate those specifications here.
 
-## Current recovery master (2026-11-10)
+## Exporter and compact recovery integration (2026-12-22)
 
-Pre-PR review on 2026-11-12 reproduced a replacement gap when the ledger pointer
-was missing or older than the current master. The source fix applies the existing
-tracking-history validator to the prior master as well as the ledger, while
-reusing equal authenticated revisions. Synthetic regressions cover lost or
-conflicting events, changed registration anchors, legitimate new events and
-unchanged reuse. This follow-up is source-only; it does not activate code, change
-private research state or retire recovery evidence. All 72 cases in the single-master
-and lean-recovery test files passed, including nine new cases. Independent review
-found the history gap closed with no further blocker. Existing pandas deprecation
-warnings remain; the full repository suite was not rerun.
+This branch brings together the reviewed exporter and streaming recovery R2
+on the compact recovery baseline. The input boundary, scoring, matching and
+exclusion policies are unchanged. Release identities stay bound to the code
+that produced them. Full-size performance of the combined changes remains
+unmeasured. Repository publication, operator approval, activation, export and
+dashboard delivery are separate decisions.
+
+- [Dashboard preparation](STATIC_RESEARCHER_DASHBOARD.md#generation-cost)
+  reuses grade selections within a group, wave and metric and prepares detached
+  JSON values for delivery. Both exclusion modes retain the same typed hashes,
+  ordering, missing values and input checks. Parent PHQ pairing still requires
+  confirmed adult continuity. See [D017](DECISIONS.md#d017-reuse-grade-selections-and-prepare-browser-values-locally).
+- [Compact restore verification](PORTABLE_WORKFLOW.md#compact-checkpoint-restore-verification)
+  streams canonical tracking rows from the restored database, checks the
+  complete archive and authenticates the review image. The source, archived
+  and restored database inventories must agree. Keep prior history checks and
+  both full restore proofs. See [D018](DECISIONS.md#d018-verify-compact-tracking-against-the-restored-database).
+
+The [decision log](DECISIONS.md) records the prerequisites in D011 through
+D016, including typed hashing, versioned recovery and compact archives.
+Follow the [guarded weekly workflow](PORTABLE_WORKFLOW.md#guarded-weekly-update)
+for opt-in use. Never replay a successful calculation after an interruption.
+Check its result and recover any pending operation before proceeding.
+
+## Current recovery master preparation (2026-11-10)
 
 A local source-only branch prepares an opt-in `single_master` lean retention
 policy. The existing checkpoint becomes the administrative recovery owner after
@@ -33,8 +48,8 @@ operations and unchanged reuse. Default retention remains unchanged. Detached
 preparation now uses the existing builder and one native isolated restore proof
 without changing live bindings, pointers or retention. One current real-data
 candidate passed that proof; private operational evidence records its identity,
-asset inventory and capacity. That preparation included no code activation, historical deletion, scientific
-rerun, export, repository publication or deployment. Focused synthetic
+asset inventory and capacity. No code activation, historical deletion, scientific
+rerun, export, repository publication or deployment is included. Focused synthetic
 checks passed 52 distinct cases, including bounded rechecks after detached admission
 fixes: master and administrative
 restore, compressed-review tampering, replacement failures, stale/corrupt history
@@ -46,21 +61,8 @@ published-baseline/checksum refusal. Final source review found no blocker. An
 initial broader selection was interrupted during that correction and is not
 counted as final verification. A bounded read-only current-control admission
 passed with the narrowed private inventory before the detached follow-up; it was
-not repeated. The full repository suite was not run. Detached archive verification alone
-does not establish runnable launch bindings.
-
-
-The approved source-only activation subsequently qualified and switched the
-editable package, default configuration, selector, eight launcher helpers and
-scheduler. Installed runtime and protected startup passed current-control and
-unchanged-site checks. One ordinary checkpoint captured the final bindings,
-passed its native isolated restore and became both the current master and the
-administrative-ledger owner. Main/review database bytes and the scientific release
-remained unchanged. The scheduler was restored last at its existing 15-minute
-cadence. Legacy cleanup remains disabled; previous checkpoints, source and
-historical evidence were preserved. No additional broad suite, scientific run,
-dashboard export, source publication or remote deployment was performed. Private
-activation, restore and rollback receipts retain the exact identities and limits.
+not repeated. The full repository suite and relocated runtime activation were
+not run. Detached archive verification does not establish runnable launch bindings.
 
 ## Dashboard computation follow-up (2026-11-10)
 

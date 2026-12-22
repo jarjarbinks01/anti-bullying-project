@@ -7,7 +7,7 @@ import sqlite3
 
 import pytest
 
-from study2 import runner, store
+from study2 import recovery_verifier, runner, store
 from study2.common import PipelineError, file_hash
 
 
@@ -24,17 +24,17 @@ def release(tmp_path, monkeypatch):
     (folder / 'checksums.json').write_text(json.dumps({'artifact.txt': file_hash(folder / 'artifact.txt')}))
     db = sqlite3.connect(tmp_path / 'study2.sqlite')
     db.row_factory = sqlite3.Row
-    db.executescript('CREATE TABLE runs(run_id TEXT, status TEXT); '
+    db.executescript('CREATE TABLE runs(run_id TEXT, status TEXT, fingerprint TEXT, stats_json TEXT, manifest_json TEXT); '
                      'CREATE TABLE releases(release_id TEXT, run_id TEXT, path TEXT, stats_json TEXT);')
-    db.execute("INSERT INTO runs VALUES('run', 'validated')")
+    db.execute("INSERT INTO runs(run_id,status) VALUES('run', 'validated')")
     db.execute("INSERT INTO releases VALUES('release', 'run', ?, '{}')", (str(folder),))
     db.commit()
     calls = []
-    original = store._check_backup_integrity
+    original = recovery_verifier._check_backup_integrity
     def check(path):
         calls.append(path)
         return original(path)
-    monkeypatch.setattr(store, '_check_backup_integrity', check)
+    monkeypatch.setattr(recovery_verifier, '_check_backup_integrity', check)
     yield db, folder, calls
     db.close()
 
@@ -75,6 +75,19 @@ def test_exception_discards_operation(release):
     assert len(release[2]) == 2
 
 
+def test_fresh_operations_do_not_borrow_or_keep_interrupted_results(release):
+    with store.release_verification_cache():
+        verify(release)
+        with pytest.raises(RuntimeError):
+            with store.release_verification_cache(fresh=True):
+                verify(release)
+                raise RuntimeError('interrupted')
+        with store.release_verification_cache(fresh=True):
+            verify(release)
+        verify(release)
+    assert len(release[2]) == 3
+
+
 @pytest.mark.parametrize('compressed', [False, True])
 def test_same_path_size_and_mtime_tampering_rejected(release, compressed):
     folder = release[1]
@@ -99,7 +112,7 @@ def test_gzip_hit_skips_decompression_and_plain_conversion_shares_integrity(rele
         assert len(release[2]) == 1
         def forbidden(*args, **kwargs):
             pytest.fail('Authenticated gzip should not be decompressed again')
-        monkeypatch.setattr(store.gzip, 'open', forbidden)
+        monkeypatch.setattr(recovery_verifier.gzip, 'open', forbidden)
         verify(release)
         # Replacing the inode with identical bytes is safe, not an mtime shortcut.
         payload = archive.read_bytes()
@@ -170,7 +183,7 @@ def test_integrity_failures_are_not_cached(release, monkeypatch):
     def fail(path):
         calls.append(path)
         raise PipelineError('injected failed integrity')
-    monkeypatch.setattr(store, '_check_backup_integrity', fail)
+    monkeypatch.setattr(recovery_verifier, '_check_backup_integrity', fail)
     with store.release_verification_cache():
         for _ in range(2):
             with pytest.raises(PipelineError, match='failed integrity'):
@@ -183,11 +196,11 @@ def test_different_gzip_encoding_authenticates_then_reuses_logical_integrity(rel
     original = (folder / 'backup.sqlite').read_bytes()
     archive = compress(folder)
     opened = []
-    real_open = store.gzip.open
+    real_open = recovery_verifier.gzip.open
     def tracked(*args, **kwargs):
         opened.append(args[0])
         return real_open(*args, **kwargs)
-    monkeypatch.setattr(store.gzip, 'open', tracked)
+    monkeypatch.setattr(recovery_verifier.gzip, 'open', tracked)
     with store.release_verification_cache():
         verify(release)
         archive.write_bytes(gzip.compress(original, mtime=123))
@@ -231,11 +244,11 @@ def test_authenticated_invalid_sqlite_never_gets_cached(release, compressed):
 
 
 def test_source_replaced_while_copying_is_rejected(release, monkeypatch):
-    original = store.shutil.copyfileobj
+    original = recovery_verifier.shutil.copyfileobj
     def altered_copy(source, target):
         original(source, target)
         target.write(b'changed during copy')
-    monkeypatch.setattr(store.shutil, 'copyfileobj', altered_copy)
+    monkeypatch.setattr(recovery_verifier.shutil, 'copyfileobj', altered_copy)
     with store.release_verification_cache():
         with pytest.raises(PipelineError, match='changed during verification'):
             verify(release)
@@ -253,3 +266,17 @@ def test_independent_context_does_not_inherit_successes(release):
         Context().run(independent_operation)
         verify(release)
     assert len(release[2]) == 2
+
+
+def test_plain_frozen_image_checked_once_and_source_read_on_each_hit(release, monkeypatch):
+    seen = []
+    def observe(path):
+        seen.append(path)
+        return file_hash(path)
+    monkeypatch.setattr(recovery_verifier, 'file_hash', observe)
+    with store.release_verification_cache():
+        verify(release)
+        verify(release)
+    path = release[1]/'backup.sqlite'
+    assert len(release[2]) == 1
+    assert seen == [path, release[2][0], path]

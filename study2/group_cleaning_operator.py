@@ -66,7 +66,9 @@ def _load_bundle(path, *, historical_active=None):
         if name in {'analysis','parents'}:
             import pandas as pd
             data[name]=pd.read_parquet(io.BytesIO(blob))
-        elif p.suffix=='.gz':data[name]=[json.loads(line) for line in gzip.decompress(blob).decode().splitlines() if line.strip()]
+        elif p.suffix=='.gz':
+            data[name]=[json.loads(line) for line in gzip.decompress(blob).decode().split('\n')
+                        if line.strip(' \t\r')]
         else:data[name]=json.loads(blob)
     for name,key in [('records','submission_id'),('cases','case_id')]:
         if isinstance(data[name],list):

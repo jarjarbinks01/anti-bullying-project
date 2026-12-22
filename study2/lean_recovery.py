@@ -24,6 +24,8 @@ CONTROL_FILES = ('CURRENT_REVIEW_DISPOSITION.json',)
 ENVIRONMENT_PATHS = ('STUDY2_MANUAL_EXCLUSION_MANIFEST',
                      'STUDY2_CURRENT_REVIEW_WORKLOAD', 'STUDY2_REVIEW_STATE_DIR',
                      'STUDY2_FLAG_CONTROL', 'STUDY2_GROUP_POLICY_POINTER')
+PROVENANCE_V2 = 'study2_science_recovery_v2'
+VERIFIER = 'recovery_verifier.py'
 
 
 def enabled(cfg):
@@ -33,7 +35,16 @@ def enabled(cfg):
     retention = cfg.get('recovery_policy', {}).get('checkpoint_retention', 'preserve_all')
     if retention not in ('preserve_all', 'single_master') or retention == 'single_master' and mode != 'lean':
         raise PipelineError('Checkpoint retention must be preserve_all or lean single_master')
+    compact = cfg.get('recovery_policy', {}).get('compact_archives', False)
+    if type(compact) is not bool or (compact and (
+            retention != 'single_master' or cfg['recovery_policy'].get('provenance') != PROVENANCE_V2)):
+        raise PipelineError('Compact archives require lean single_master and versioned recovery')
     return mode == 'lean'
+
+
+def compact_archives(cfg):
+    """Opt in only for new, reviewed v2 writes. Readers accept either encoding."""
+    return enabled(cfg) and cfg['recovery_policy'].get('compact_archives', False)
 
 
 def single_master(cfg):
@@ -43,6 +54,65 @@ def single_master(cfg):
 def scientific_program_hash(directory):
     return digest({p.name: file_hash(p) for p in sorted(Path(directory).glob('*.py'))
                    if p.name not in PRESENTATION_MODULES})
+
+
+def normalize_config(cfg):
+    """Use the unchanged policy loader on the already captured JSON.
+
+    A second path read could admit bytes outside a selector or endpoint pin.
+    """
+    from .common import load_config
+
+    if not isinstance(cfg, dict):
+        raise PipelineError('Configuration must be a JSON object')
+
+    class CapturedConfig:
+        def read_text(self):
+            return json.dumps(cfg, allow_nan=False)
+
+    return load_config(CapturedConfig())
+
+
+def provenance_format(cfg):
+    policy = cfg.get('recovery_policy', {})
+    if not isinstance(policy, dict):
+        raise PipelineError('Recovery policy must be a configuration object')
+    if 'provenance' not in policy:
+        return None
+    if policy['provenance'] != PROVENANCE_V2 or not enabled(cfg):
+        raise PipelineError('Unknown or unsupported recovery provenance contract')
+    return PROVENANCE_V2
+
+
+def code_identity(directory=None):
+    """Inventory the package, excluding only known leaf files from science."""
+    root = Path(__file__).parent if directory is None else Path(directory)
+    files = {}
+
+    def inventory(directory):
+        for path in sorted(directory.iterdir()):
+            mode = path.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                inventory(path)
+            elif stat.S_ISREG(mode):
+                if directory.name == '__pycache__' and path.suffix == '.pyc':
+                    continue
+                name = path.relative_to(root).as_posix()
+                if path.suffix not in {'.py', '.js', '.mjs', '.css'} and name != 'assets/review_template.xlsx':
+                    raise PipelineError('Unexpected package asset in recovery provenance inventory')
+                files[name] = file_hash(path)
+            else:
+                raise PipelineError('Recovery provenance requires regular package files and directories')
+
+    if not stat.S_ISDIR(root.lstat().st_mode):
+        raise PipelineError('Recovery provenance requires a real package directory')
+    inventory(root)
+    if VERIFIER not in files:
+        raise PipelineError('Recovery verifier is missing from the package inventory')
+    non_scientific = PRESENTATION_MODULES | {VERIFIER}
+    return {'format': PROVENANCE_V2,
+            'scientific_sha256': digest({name: value for name, value in files.items() if name not in non_scientific}),
+            'runtime_sha256': digest(files)}
 
 
 def sqlite_revision(path):

@@ -54,8 +54,12 @@ def attach_grade(base,frame,measurements,mode,role):
     # Each independent base is already restricted to one branch by its caller.
     if baseline:lookup=lookup.loc[lookup.wave.eq('T0')]
     duplicates=lookup.duplicated(keys,keep=False)
-    codes={tuple(row[k] for k in keys):grade_code(row) for row in lookup.loc[~duplicates].to_dict('records')}
-    out['_grade']=[codes.get(tuple(row[k] for k in keys),'Unknown') for row in out.to_dict('records')]
+    # Only the join keys and three grade inputs participate in this lookup.
+    # Avoid boxing every score and status field for every row of each view.
+    fields = keys + ['grade', 'school_stage', 'school_stage_status']
+    codes = {tuple(row[k] for k in keys): grade_code(row)
+             for row in lookup.loc[~duplicates, fields].to_dict('records')} if not lookup.empty else {}
+    out['_grade'] = [codes.get(key, 'Unknown') for key in out[keys].itertuples(index=False, name=None)]
     return out,anchor
 
 
@@ -68,6 +72,45 @@ def moments(values):
     if not len(a):return [None,0.]
     if not np.isfinite(a).all():raise PipelineError('Grade moments require finite valid values.')
     mean=float(a.mean());return [mean,float(((a-mean)**2).sum())]
+
+
+def _grade_selector(values, status):
+    """Prepare one group/wave/variable. Preserve pandas semantics for unusual inputs."""
+    def by_label(mask):
+        return values.loc[mask].dropna(), int(status.loc[mask].eq('outside_report_range').sum())
+
+    if (not isinstance(values.dtype, np.dtype) or values.dtype.kind not in 'Oifub'
+            or status.dtype != object or not values.index.equals(status.index)):
+        return by_label
+    data = values.to_numpy(copy=False)
+    present = values.notna().to_numpy()
+    if values.dtype == object and not all(type(v) is str for v in data[present]):
+        return by_label
+    outside = status.eq('outside_report_range').to_numpy()
+
+    def select(mask):
+        if mask.dtype != bool or not values.index.equals(mask.index):
+            return by_label(mask)
+        # A group may contain repeated or nonmonotonic labels. Keep positional order.
+        keep = mask.to_numpy(copy=False)
+        return data[keep & present], int(np.count_nonzero(keep & outside))
+
+    return select
+
+
+def _grade_numerator(values, kind, category):
+    if kind == 'continuous':
+        return None
+    if kind == 'multi':
+        def contains(value):
+            return category in str(value).split(';')
+        if isinstance(values, pd.Series):
+            return int(values.map(contains).sum())
+        return sum(contains(value) for value in values)
+    target = 1 if kind == 'binary' else category
+    if isinstance(values, pd.Series):
+        return int(values.eq(target).sum())
+    return int(np.count_nonzero(values == target))
 
 
 def build_cube(rows,role,view,groups,anchor):
@@ -86,7 +129,7 @@ def build_cube(rows,role,view,groups,anchor):
         waves={w:block.loc[block.wave.eq(w)] for w in ('T0','T1')}
         # Empty groups emit null vectors and never consume normalized values.
         # Prepare each wave/variable only when its first populated grade needs
-        # it, then reuse the exact same series for the remaining grade cells.
+        # it. Select once per grade, sharing the result across category rows.
         prepared={}
         if pschema:
             a,b=_validate_pairs(block)
@@ -94,29 +137,32 @@ def build_cube(rows,role,view,groups,anchor):
                 raise PipelineError('Formal grade cohort must remain fixed at baseline.')
             pair_values={}
         for code in CODES:
-            counts={w:int(waves[w]._grade.eq(code).sum()) for w in waves}
+            masks = {w: wave._grade.eq(code) for w, wave in waves.items()}
+            counts = {w: int(mask.sum()) for w, mask in masks.items()}
             cell=dict(group=group,grade_code=code,counts=counts,statistics=None,pairs=None)
             if sum(counts.values()):
                 stats=[]
+                selected={}
                 for meta in schema:
                     wave=meta['wave'];key=(wave,meta['variable_id'])
                     if key not in prepared:
-                        prepared[key]=values_and_status(waves[wave],varmap[meta['variable_id']])
-                    values,status=prepared[key]
-                    mask=waves[wave]._grade.eq(code);v=values.loc[mask].dropna();s=status.loc[mask]
+                        values, status = values_and_status(waves[wave], varmap[meta['variable_id']])
+                        prepared[key] = _grade_selector(values, status)
+                    if key not in selected:
+                        selected[key] = prepared[key](masks[wave])
+                    v, outside = selected[key]
                     n=len(v);mean,m2=moments(v) if meta['kind']=='continuous' else (None,None)
-                    num=None
-                    if meta['kind']!='continuous':
-                        category=meta['category_code']
-                        num=int(v.eq(1).sum()) if meta['kind']=='binary' else int(v.map(lambda x:category in str(x).split(';')).sum()) if meta['kind']=='multi' else int(v.eq(category).sum())
-                    stats.append([counts[wave],n,counts[wave]-n,int(s.eq('outside_report_range').sum()),mean,m2,num,n])
+                    num = _grade_numerator(v, meta['kind'], meta['category_code'])
+                    stats.append([counts[wave],n,counts[wave]-n,outside,mean,m2,num,n])
                 pairs=[]
+                if pschema:
+                    pair_mask = a._grade.eq(code)
                 for meta in pschema:
                     key=meta['variable_id']
                     if key not in pair_values:
                         pair_values[key]=(values_and_status(a,varmap[key])[0],values_and_status(b,varmap[key])[0])
-                    av,bv=pair_values[key];mask=a._grade.eq(code)
-                    av,bv=av.loc[mask],bv.loc[mask];va,vb=av.notna(),bv.notna();both=va&vb
+                    av,bv=pair_values[key]
+                    av,bv=av.loc[pair_mask],bv.loc[pair_mask];va,vb=av.notna(),bv.notna();both=va&vb
                     n=int(both.sum());pairs.append([len(av),n,len(av)-n,int((va&~vb).sum()),int((~va&vb).sum()),int((~va&~vb).sum()),
                         *moments(av.loc[both]),*moments(bv.loc[both]),*moments(bv.loc[both]-av.loc[both])])
                 cell.update(statistics=stats,pairs=pairs)

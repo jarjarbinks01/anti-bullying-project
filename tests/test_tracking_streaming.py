@@ -166,14 +166,14 @@ from test_coordinated_update_r2 import seed_nonempty, assert_published_once
 
 
 def test_native_publication_streams_and_scopes_integrity_reuse(environment, monkeypatch):
-    from study2 import coordinated_update as update, store
+    from study2 import coordinated_update as update, recovery_verifier
     env = seed_nonempty(environment)
-    original = store._check_backup_integrity
+    original = recovery_verifier._check_backup_integrity
     checks = []
     def checked(path):
         checks.append(path)
         return original(path)
-    monkeypatch.setattr(store, '_check_backup_integrity', checked)
+    monkeypatch.setattr(recovery_verifier, '_check_backup_integrity', checked)
     with monkeypatch.context() as scoped:
         def no_snapshot(*args):
             raise AssertionError('Publication must stream current tracking tables')
@@ -187,15 +187,15 @@ def test_native_publication_streams_and_scopes_integrity_reuse(environment, monk
 
 
 def test_native_retirement_rechecks_mutable_tuple_but_reuses_integrity(environment, monkeypatch):
-    from study2 import store
+    from study2 import recovery_verifier
     from test_journal_retirement import complete, retire
     env = complete(environment, 'old')
-    original = store._check_backup_integrity
+    original = recovery_verifier._check_backup_integrity
     checks = []
     def checked(path):
         checks.append(path)
         return original(path)
-    monkeypatch.setattr(store, '_check_backup_integrity', checked)
+    monkeypatch.setattr(recovery_verifier, '_check_backup_integrity', checked)
     assert retire(env)['status'] == 'retired'
     assert len(checks) == 2  # Both native verifiers still run; content checks are shared.
 

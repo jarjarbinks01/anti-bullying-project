@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 import pandas as pd
 from .common import PipelineError, digest, file_hash
+from .manual_exclusion_export import aggregate_sha, export_typed_hashes
 from . import static_export as native
 from .static_release_context import validate_release_context
 from .controls_capture import code_revision as program_hash
@@ -19,6 +20,7 @@ REQUIRED = set(native.PUBLICATION_INPUTS) | {'checksums.json', 'run_manifest.jso
 def need(value, message):
     if not value: raise PipelineError('Candidate export: ' + message)
 
+@export_typed_hashes()
 def export_candidate(spec, destination, *, progress=None):
     """Reviewed spec binds release files, draft manifest and candidate context.
     format=study2_local_candidate_export_v1, status=unapplied, release_dir,
@@ -153,20 +155,16 @@ def _export_candidate(spec, destination, *, progress=None):
     if manual_export is not None:
         # Add the same validated lazy index to both immutable snapshots.
         # Only an already valid ON bundle can authorize an ON period cube.
-        from .presentation.analysis_eligibility import sha
         from .manual_exclusion_export import validate_manual_export
-        manual_export['off']['snapshot_revision'] = sha(plain(pack_snapshot(snapshot)))
+        manual_export['off']['snapshot_revision'] = aggregate_sha('off_snapshot', plain(pack_snapshot(snapshot)))
         if accepted_on:
             manual_export['on']['snapshot']['period_selection'] = plain(period_catalog)
             manual_export['on']['snapshot']['period_semester_selection'] = plain(semester_catalog)
-            manual_export['on_revision'] = sha(manual_export['on'])
+            manual_export['on_revision'] = aggregate_sha('on_bundle', manual_export['on'])
         validate_manual_export(manual_export, snapshot, scope)
 
     for candidate_snapshot in (snapshot, manual_export['on']['snapshot']):
         candidate_snapshot['notes'] = [*candidate_snapshot['notes'], ['Candidate status', 'Draft carried exclusions; unapplied local candidate.']]
-    from .presentation.analysis_eligibility import sha
-    manual_export['off']['snapshot_revision']=sha(plain(pack_snapshot(snapshot)))
-    manual_export['on_revision']=sha(manual_export['on'])
     if 'controls' in spec:
         from .static_controls import validate
         controls=supplied('controls')
@@ -174,9 +172,9 @@ def _export_candidate(spec, destination, *, progress=None):
         need(controls['applied_carry'].get('status')=='unavailable','candidate cannot claim applied carry')
         snapshot['controls_status']=controls
         manual_export['on']['snapshot']['controls_status']=controls
-        from .presentation.analysis_eligibility import sha
-        manual_export['off']['snapshot_revision']=sha(plain(pack_snapshot(snapshot)))
-        manual_export['on_revision']=sha(manual_export['on'])
+    # Validate one final revision incorporating the note and any late controls.
+    manual_export['off']['snapshot_revision'] = aggregate_sha('off_snapshot', plain(pack_snapshot(snapshot)))
+    manual_export['on_revision'] = aggregate_sha('on_bundle', manual_export['on'])
     verify()
     inventory={name:{'sha256':value} for name,value in files.items()}
     inventory.update(candidate_spec={'sha256':spec_revision},export_program_hash={'sha256':export_hash},

@@ -16,14 +16,10 @@ from pathlib import Path
 from .common import PipelineError, atomic_json, dumps, file_hash, secure_directory, utcnow
 
 
-def _gzip(source,target):
-    h=hashlib.sha256()
-    with Path(source).open('rb') as origin,Path(target).open('xb') as output:
-        Path(target).chmod(0o600)
-        with gzip.GzipFile(filename='',mode='wb',fileobj=output,mtime=0) as zipped:
-            for chunk in iter(lambda:origin.read(1024*1024),b''):h.update(chunk);zipped.write(chunk)
-        output.flush();os.fsync(output.fileno())
-    return h.hexdigest()
+def _gzip(source, target, *, level=9):
+    from .artifacts import write_gzip
+    with Path(source).open('rb') as origin:
+        return write_gzip(iter(lambda: origin.read(1024*1024), b''), Path(target), level=level)
 
 
 def _safe_relative(name):
@@ -112,10 +108,26 @@ def restore_checkpoint(folder,destination,verify_only=False):
             atomic_json(destination/'release_locations.json',{manifest['release_id']:str(new_path)})
             secure_directory(destination/'releases')
             atomic_json(destination/'releases/CURRENT.json',{'release_id':manifest['release_id'],'path':str(new_path)})
-        if (destination/'recovered_tracking/manifest.json').exists():
+        from .lean_recovery import compact_archives
+        tracking = None
+        if compact_archives(config):
+            from .dyad_operator import _verify_compact_restore
+            # A consistently re-sealed archive can still omit an entire database.
+            # Source hashes describe the live files. SQLite backup headers may
+            # differ, so compare membership here and verify image bytes below.
+            sources = manifest.get('source_hashes')
+            archived = {n.removesuffix('.gz') for n in manifest['files']
+                        if '/' not in n and n.endswith('.sqlite.gz')}
+            restored = {p.name for p in destination.glob('*.sqlite')}
+            if (not isinstance(sources, dict)
+                    or set(sources) not in ({'study2.sqlite'}, {'study2.sqlite', 'review.sqlite'})
+                    or set(sources) != archived or archived != restored):
+                raise PipelineError('Compact checkpoint database inventory mismatch')
+            tracking = _verify_compact_restore(destination, manifest['files'])
+        elif (destination/'recovered_tracking/manifest.json').exists():
             from .dyad_operator import verify_bundle
-            verify_bundle(destination/'recovered_tracking')
-            tracking=json.loads((destination/'recovered_tracking/manifest.json').read_text())
+            tracking, _ = verify_bundle(destination/'recovered_tracking')
+        if tracking is not None:
             atomic_json(destination/'DYAD_LEDGER.json',{'bundle':str(destination/'recovered_tracking'),'hash':tracking['tracking_hash']})
         return {'restored_state':str(destination),'checkpoint_id':manifest['checkpoint_id'],
                 'requires_config_and_source_check':True,'verified':True}
@@ -194,8 +206,36 @@ def _asset_inventory(cfg,main):
     return release,dict(sorted(assets.items()))
 
 
-def _capture_assets(folder,manifest,cfg,main,assets,asset_hashes,previous=None,old_manifest=None,*,detached=False):
-    from .dyad_operator import TABLES
+def reuse_tracking(source, archive, saved, logical):
+    """Only share authenticated immutable gzip bytes, never a live file."""
+    from .artifacts import logical_hash
+    if source.is_symlink() or saved.get('tracking_logical_sha256') != logical:
+        raise PipelineError('Tracking archive binding changed')
+    _reuse_asset(source, archive)
+    if (archive.is_symlink() or file_hash(archive) != saved['files'][archive.name]
+            or logical_hash(archive.with_suffix('')) != logical):
+        raise PipelineError('Tracking archive differs from the frozen database')
+
+
+def _capture_tracking(main, archive, cfg, saved, detached):
+    """Use an immutable bundle only if it encodes this exact transaction."""
+    from .dyad_operator import tracking_digests, tracking_archive
+    from .lean_recovery import compact_archives
+    if not compact_archives(cfg):
+        return tracking_archive(main, archive, level=9)
+    if not detached and saved and 'tracking.json.gz' in saved['files']:
+        revision, logical = tracking_digests(main)
+        if revision == saved['tracking_hash']:
+            pointer = json.loads((Path(cfg['state_dir'])/'DYAD_LEDGER.json').read_text())
+            if pointer['hash'] != saved['tracking_hash']:
+                raise PipelineError('Tracking archive binding changed')
+            reuse_tracking(Path(pointer['bundle'])/'tracking.json.gz', archive, saved, logical)
+            return revision, logical
+    # A valid older ledger can lag new administrative history.
+    return tracking_archive(main, archive)
+
+
+def _capture_assets(folder,manifest,cfg,main,assets,asset_hashes,previous=None,old_manifest=None,*,detached=False,saved_ledger=None):
     from .store import current
     release=current(main)
     if release and (Path(release['path'])/'checksums.json').is_file():
@@ -248,20 +288,17 @@ def _capture_assets(folder,manifest,cfg,main,assets,asset_hashes,previous=None,o
         if h!=asset_hashes[name]:raise PipelineError('Checkpoint asset changed after freshness check')
     # Administrative overlay is rebuilt from the same frozen main snapshot.
     present=main.execute("SELECT 1 FROM sqlite_master WHERE name='dyad_registry'").fetchone()
-    if present and lean and old_manifest and old_manifest['source_hashes'].get('study2.sqlite')==manifest['source_hashes'].get('study2.sqlite') and all('recovered_tracking/'+n in old_manifest['files'] for n in ('tracking.json.gz','manifest.json')):
+    if present and not detached and lean and old_manifest and old_manifest['source_hashes'].get('study2.sqlite')==manifest['source_hashes'].get('study2.sqlite') and all('recovered_tracking/'+n in old_manifest['files'] for n in ('tracking.json.gz','manifest.json')):
         for name in ('tracking.json.gz','manifest.json'):
             relative='recovered_tracking/'+name
             _reuse_asset(previous/relative,folder/relative)
             manifest['files'][relative]=dict(old_manifest['files'][relative])
     elif present:
-        data={t:[dict(row) for row in main.execute('SELECT * FROM '+t+' ORDER BY 1')] for t in TABLES}
-        from .common import digest
-        secure_directory(folder/'recovered_tracking')
         from .dyads import SCHEMA_VERSION
-        atomic_json(folder/'recovered_tracking/tracking.json',{'schema_version':SCHEMA_VERSION,'tables':data})
-        plain=folder/'recovered_tracking/tracking.json';archive=plain.with_name('tracking.json.gz')
-        logical=_gzip(plain,archive);plain.unlink()
-        atomic_json(folder/'recovered_tracking/manifest.json',{'schema_version':SCHEMA_VERSION,'tracking_hash':digest(data),
+        secure_directory(folder/'recovered_tracking')
+        archive = folder/'recovered_tracking/tracking.json.gz'
+        revision, logical = _capture_tracking(main, archive, cfg, saved_ledger, detached)
+        atomic_json(folder/'recovered_tracking/manifest.json',{'schema_version':SCHEMA_VERSION,'tracking_hash':revision,
                     'files':{'tracking.json.gz':file_hash(archive)},'tracking_logical_sha256':logical})
         for name in ['tracking.json.gz','manifest.json']:
             manifest['files']['recovered_tracking/'+name]={'sha256':file_hash(folder/'recovered_tracking'/name)}
@@ -331,7 +368,8 @@ def save_checkpoint(cfg,reason='operator',force=False,config_override=None,*,des
             old=json.loads(pointer.read_text()) if pointer.exists() else None
             previous=Path(old['path']) if old else None
             old_manifest=checkpoint_manifest(previous) if previous else None
-            from .lean_recovery import single_master
+            from .lean_recovery import single_master, compact_archives
+            saved_ledger = None
             if single_master(cfg):
                 # Never let a checkpoint of stale/corruptly restored main data
                 # replace the ledger that proves missing administrative work.
@@ -351,6 +389,7 @@ def save_checkpoint(cfg,reason='operator',force=False,config_override=None,*,des
                     if not saved_ledger or tracking['tracking_hash'] != saved_ledger['tracking_hash']:
                         _, data = verify_bundle(tracking_path.parent)
                         _require_tracking_history(sources['study2.sqlite'], data)
+                        del data  # Release the previous ledger before building and proving its successor.
                 # An absent workspace is loss, not an intentional empty review.
                 # Either prior owner can prove that review recovery is required.
                 if 'review.sqlite' not in sources and any(
@@ -409,10 +448,12 @@ def save_checkpoint(cfg,reason='operator',force=False,config_override=None,*,des
                         manifest['files'][name+'.gz']=dict(previous_entry)
                         continue
                     plain=temporary/name;target=sqlite3.connect(plain);source.backup(target);target.close();plain.chmod(0o600)
-                    archive=temporary/(name+'.gz');h=_gzip(plain,archive);plain.unlink()
+                    archive = temporary/(name+'.gz')
+                    h = _gzip(plain, archive, level=5) if compact_archives(cfg) else _gzip(plain, archive)
+                    plain.unlink()
                     manifest['files'][archive.name]={'sha256':file_hash(archive),'gzip':True,
                                 'uncompressed_sha256':h,'restore_path':name}
-                _capture_assets(temporary,manifest,cfg,sources['study2.sqlite'],assets,asset_hashes,previous,old_manifest,detached=detached)
+                _capture_assets(temporary,manifest,cfg,sources['study2.sqlite'],assets,asset_hashes,previous,old_manifest,detached=detached,saved_ledger=saved_ledger)
                 _,current_assets=_asset_inventory(cfg,sources['study2.sqlite'])
                 if {name:file_hash(p) for name,p in current_assets.items()}!=asset_hashes:
                     raise PipelineError('Checkpoint asset inventory changed during capture')
